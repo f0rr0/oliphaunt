@@ -1346,7 +1346,7 @@
     "collector": "src/extensions/tools/collect-wasix-evidence.sh",
     "kind": "exact-sha-ci"
   },
-  "source-digest": "sha256:516717872584fae75d19328fb099d65b1f2bf9aa799e68b7bb74616c2ac94ce8",
+  "source-digest": "sha256:cc324b0be85d556b53d514014572cafb44f6038e23d229ccde9eaa2f4215a020",
   "source-digest-inputs": [
     "src/third-party/postgres/source.toml",
     "src/extensions/catalog/extensions.source.json",
