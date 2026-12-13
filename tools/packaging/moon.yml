@@ -35,6 +35,7 @@ tasks:
       - /src/native/runtime/bin/common.sh
       - /src/native/runtime/bin/mobile-static-extensions.sh
       - /src/native/runtime/include/**/*
+      - /src/native/runtime/src/**/*
       - /src/native/runtime/tools/validate-ios-carrier-zips.mts
       - /src/extensions/generated/mobile/**/*
     options:

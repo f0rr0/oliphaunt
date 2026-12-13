@@ -30,9 +30,10 @@ assemble() {
 }
 
 # Use the real archive, extension assembly, release stripping and SwiftPM ZIP path.
-# Only the object payload is small. Include a symbol which a clean client calls.
-printf 'int probe(void) { return 42; }\n' > "$work/probe.c"
-printf 'int probe(void); int main(void) { return probe() != 42; }\n' > "$work/client.c"
+# Use small real native translation units. The carrier uses the vector layout
+# only to exercise the shipping selector, without a PostgreSQL source checkout.
+printf '#include <stdint.h>\nuint64_t oliphaunt_monotonic_ns(void);\n' > "$work/probe.h"
+printf '#include "probe.h"\nint main(void) { return oliphaunt_monotonic_ns() == 0; }\n' > "$work/client.c"
 for build in first second; do
   root="$work/$build"
   for sdk in iphoneos iphonesimulator macosx; do
@@ -43,9 +44,12 @@ for build in first second; do
     esac
     dir="$root/$sdk/extensions/vector"
     mkdir -p "$dir"
-    xcrun --sdk "$sdk" clang -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
-      -c "$work/probe.c" -o "$dir/probe.o"
-    printf '%s\n' "$dir/probe.o" > "$dir/objects"
+    sysroot="$(xcrun --sdk "$sdk" --show-sdk-path)"
+    for unit in fs trace; do
+      xcrun --sdk "$sdk" clang -target "$target" -isysroot "$sysroot" -O2 -fPIC \
+        -c "src/native/runtime/src/liboliphaunt_$unit.c" -o "$dir/$unit.o"
+      printf '%s\n' "$dir/$unit.o" >> "$dir/objects"
+    done
     libtool_path="$(xcrun --sdk "$sdk" --find libtool)"
     archive_mobile_static_extension_objects vector "$dir" "$dir/objects"
   done
@@ -76,8 +80,7 @@ cmp "$work/first/carrier.tar.gz" "$work/second/carrier.tar.gz"
 unzip -q "$work/first/carrier.zip" -d "$work/consumer"
 xcrun --sdk macosx clang "$work/client.c" "$work/consumer/"*.xcframework/macos-arm64/*.a -o "$work/client"
 "$work/client"
-printf 'int probe(void);\n' > "$work/probe.h"
-printf 'precondition(probe() == 42)\n' > "$work/main.swift"
+printf 'precondition(oliphaunt_monotonic_ns() > 0)\n' > "$work/main.swift"
 xcrun --sdk macosx swiftc -import-objc-header "$work/probe.h" "$work/main.swift" \
   "$work/consumer/"*.xcframework/macos-arm64/*.a -o "$work/swift-client"
 "$work/swift-client"
