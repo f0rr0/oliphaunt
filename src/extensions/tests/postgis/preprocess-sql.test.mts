@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { preprocessSql } from './preprocess-sql.mts';
+import { preprocessSql } from '../../external/postgis/tools/preprocess-sql.mts';
 
 test('Windows PostGIS SQL preserves comments, expands included versions, and selects supported SQL', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'postgis-sql-'));

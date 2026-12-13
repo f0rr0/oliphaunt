@@ -1,9 +1,4 @@
-const RUST_CAPABILITY_TAG = 'requires-rust';
-const MAINTAINER_TOOLS_CAPABILITY_TAG = 'requires-maintainer-tools';
-const ANDROID_SDK_CAPABILITY_TAG = 'requires-android-sdk';
-const SWIFT_CAPABILITY_TAG = 'requires-swift';
-const APPLE_CAPABILITY_TAG = 'requires-apple';
-const WASMER_LLVM_CAPABILITY_TAG = 'requires-wasmer-llvm';
+import { DESKTOP_TARGETS } from '../../tools/release/release-artifact-targets.mts';
 
 const DISPLAY_WORDS = Object.freeze({
   abi: 'ABI',
@@ -75,13 +70,17 @@ export function taskCapabilities(task, taskMap, state = {}) {
 
   visiting.add(target);
   const tags = taskTags(task);
-  let requiresMaintainerTools = tags.has(MAINTAINER_TOOLS_CAPABILITY_TAG);
-  let requiresRust = tags.has(RUST_CAPABILITY_TAG) || requiresMaintainerTools;
-  let requiresAndroidSdk = tags.has(ANDROID_SDK_CAPABILITY_TAG);
-  let requiresSwift = tags.has(SWIFT_CAPABILITY_TAG);
-  let requiresApple = tags.has(APPLE_CAPABILITY_TAG);
-  let requiresWasmerLlvm = tags.has(WASMER_LLVM_CAPABILITY_TAG);
-  let requiresWorkspace = Array.isArray(task.toolchains) && task.toolchains.includes('bun');
+  const capabilities = {
+    requires_rust: tags.has('requires-rust') || tags.has('requires-maintainer-tools'),
+    requires_maintainer_tools: tags.has('requires-maintainer-tools'),
+    requires_android_sdk: tags.has('requires-android-sdk'),
+    requires_apple: tags.has('requires-apple'),
+    requires_swift: tags.has('requires-swift'),
+    requires_wasmer_llvm: tags.has('requires-wasmer-llvm'),
+    requires_workspace: Array.isArray(task.toolchains) && task.toolchains.includes('bun'),
+    requires_msvc: tags.has('requires-msvc'),
+    requires_wasix_builder: tags.has('requires-wasix-builder'),
+  };
 
   for (const dependency of taskDependencies(task)) {
     const dependencyTask = taskMap.get(dependency);
@@ -90,26 +89,21 @@ export function taskCapabilities(task, taskMap, state = {}) {
         `${target} capability dependency ${dependency} is missing from Moon task metadata`,
       );
     }
-    const capabilities = taskCapabilities(dependencyTask, taskMap, { memo, visiting });
-    requiresMaintainerTools ||= capabilities.requires_maintainer_tools;
-    requiresRust ||= capabilities.requires_rust;
-    requiresAndroidSdk ||= capabilities.requires_android_sdk;
-    requiresSwift ||= capabilities.requires_swift;
-    requiresApple ||= capabilities.requires_apple;
-    requiresWasmerLlvm ||= capabilities.requires_wasmer_llvm;
-    requiresWorkspace ||= capabilities.requires_workspace;
+    const inherited = taskCapabilities(dependencyTask, taskMap, { memo, visiting });
+    for (const key of Object.keys(inherited)) capabilities[key] ||= inherited[key];
   }
 
   visiting.delete(target);
-  const capabilities = Object.freeze({
-    requires_rust: requiresRust,
-    requires_maintainer_tools: requiresMaintainerTools,
-    requires_android_sdk: requiresAndroidSdk,
-    requires_apple: requiresApple,
-    requires_swift: requiresSwift,
-    requires_wasmer_llvm: requiresWasmerLlvm,
-    requires_workspace: requiresWorkspace,
-  });
+  if (
+    [
+      capabilities.requires_apple,
+      capabilities.requires_msvc,
+      capabilities.requires_wasix_builder,
+    ].filter(Boolean).length > 1
+  ) {
+    throw new Error(`${target} requires incompatible runner platforms`);
+  }
+  Object.freeze(capabilities);
   memo.set(target, capabilities);
   return capabilities;
 }
@@ -141,6 +135,17 @@ function compareTargets(left, right) {
   return left.target < right.target ? -1 : left.target > right.target ? 1 : 0;
 }
 
+// Group and forward the same capability record used by task dependency propagation.
+function setupFlags(row) {
+  return Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('requires_')));
+}
+
+function runnerFor(flags) {
+  if (flags.requires_msvc) return DESKTOP_TARGETS['windows-x64-msvc'].runner;
+  if (flags.requires_apple) return DESKTOP_TARGETS['macos-arm64'].runner;
+  return DESKTOP_TARGETS['linux-x64-gnu'].runner;
+}
+
 function groupRow(targets) {
   const first = targets[0];
   const projects = [...new Set(targets.map(({ target }) => target.split(':')[0]))];
@@ -149,14 +154,8 @@ function groupRow(targets) {
       .map((project) => taskLabel(project).replace(/^(?:Oliphaunt|liboliphaunt) /u, ''))
       .join(' + '),
     target_count: targets.length,
-    requires_rust: first.requires_rust,
-    requires_maintainer_tools: first.requires_maintainer_tools,
-    requires_android_sdk: first.requires_android_sdk,
-    requires_apple: first.requires_apple,
-    requires_swift: first.requires_swift,
-    requires_wasmer_llvm: first.requires_wasmer_llvm,
-    requires_workspace: first.requires_workspace,
-    runner: first.requires_apple ? 'macos-26' : 'ubuntu-24.04',
+    ...setupFlags(first),
+    runner: runnerFor(first),
     targets_json: JSON.stringify({
       include: targets.map(({ target, upstream }) => ({ target, upstream })),
     }),
@@ -175,17 +174,12 @@ export function groupTargets(targets, { maxTargets = MAX_TARGETS_PER_JOB } = {})
 
   const byCapabilities = new Map();
   for (const target of ordered) {
-    const key = [
-      target.requires_rust,
-      target.requires_maintainer_tools,
-      target.requires_android_sdk,
-      target.requires_apple,
-      target.requires_swift,
-      target.requires_wasmer_llvm,
-      target.requires_workspace,
-    ]
-      .map(Number)
-      .join('');
+    const key =
+      Object.entries(setupFlags(target))
+        .filter(([, needed]) => needed)
+        .map(([name]) => name.slice('requires_'.length))
+        .sort()
+        .join('-') || 'base';
     byCapabilities.set(key, [...(byCapabilities.get(key) ?? []), target]);
   }
   const groups = [];

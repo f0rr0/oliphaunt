@@ -102,13 +102,12 @@ tasks:
     tags:
       - quality
       - unit
-    command: bash tools/dev/bun.sh test ./src/extensions/tools/native-component-contract.test.mts ./src/extensions/tools/extension-model.test.mts
+    command: bash tools/dev/bun.sh test ./src/extensions/tests/catalog/
     inputs:
       - catalog/native-components.toml
       - catalog/extensions.source.json
       - tools/native-component-contract.mts
-      - tools/native-component-contract.test.mts
-      - tools/extension-model.test.mts
+      - tests/catalog/**/*
       - tools/extension-evidence.mts
       - tools/extension-projections.mts
       - "@group(model)"
@@ -125,7 +124,7 @@ tasks:
     tags:
       - quality
       - unit
-    command: bash src/extensions/tools/extension-upstream-licenses.test.sh
+    command: bash src/extensions/tests/packaging/extension-upstream-licenses.test.sh
     inputs:
       - external/**/upstream-license-data.json
       - external/**/upstream-licenses/**/*
@@ -136,7 +135,7 @@ tasks:
       - "@group(release-target-contract)"
       - "@group(package-test-metadata)"
       - "**/*.{mjs,mts}"
-      - tools/extension-upstream-licenses.test.sh
+      - tests/packaging/**/*
       - /tools/packaging/testdata/**/*
       - /tools/dev/bun.sh
       - "/tools/packaging/*.{mts,sh}"

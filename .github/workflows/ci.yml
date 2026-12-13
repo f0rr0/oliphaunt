@@ -307,6 +307,16 @@ jobs:
         if: ${{ matrix.requires_rust && matrix.requires_android_sdk }}
         run: rustup target add aarch64-linux-android x86_64-linux-android
 
+      - name: Set up MSVC
+        if: ${{ matrix.requires_msvc }}
+        uses: ./.github/actions/setup-msvc
+
+      - name: Set up WASIX builder
+        if: ${{ matrix.requires_wasix_builder }}
+        uses: ./.github/actions/setup-wasix-builder
+        with:
+          cache-save-if: "false"
+
       - name: Set up Swift
         if: ${{ matrix.requires_swift && !matrix.requires_apple }}
         uses: ./.github/actions/setup-swift
@@ -456,6 +466,16 @@ jobs:
         with:
           cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
           tools: cargo-nextest@0.9.137
+
+      - name: Set up MSVC
+        if: ${{ matrix.requires_msvc }}
+        uses: ./.github/actions/setup-msvc
+
+      - name: Set up WASIX builder
+        if: ${{ matrix.requires_wasix_builder }}
+        uses: ./.github/actions/setup-wasix-builder
+        with:
+          cache-save-if: "false"
 
       - name: Set up Swift
         if: ${{ matrix.requires_swift && !matrix.requires_apple }}

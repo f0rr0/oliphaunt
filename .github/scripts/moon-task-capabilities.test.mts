@@ -40,7 +40,28 @@ describe('Moon task capabilities', () => {
       requires_swift: true,
       requires_wasmer_llvm: true,
       requires_workspace: true,
+      requires_msvc: false,
+      requires_wasix_builder: false,
     });
+  });
+
+  test('keeps host-specific dependency chains on compatible runners', () => {
+    const map = tasks(
+      { target: 'tools:win', tags: ['requires-msvc'] },
+      { target: 'tools:link', deps: ['tools:win'] },
+      { target: 'tools:builder', tags: ['requires-wasix-builder'] },
+      { target: 'tools:plain' },
+    );
+    const rows = groupTargets([...map.values()].map((task) => matrixTarget(task, 'deep', map)));
+    assert.equal(rows.length, 3);
+    const windows = rows.find((row) => row.requires_msvc);
+    assert.match(windows.runner, /^windows-/u);
+    assert.equal(windows.target_count, 2);
+    assert.match(rows.find((row) => row.requires_wasix_builder).runner, /^ubuntu-/u);
+    assert.throws(
+      () => taskCapabilities({ target: 'tools:mixed', deps: ['tools:win', 'tools:builder'] }, map),
+      /incompatible runner/u,
+    );
   });
 
   test('fails closed for incomplete or cyclic dependency metadata', () => {

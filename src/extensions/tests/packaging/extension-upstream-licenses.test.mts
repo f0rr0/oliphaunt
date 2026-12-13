@@ -14,29 +14,29 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createDeterministicTar } from '../../../tools/packaging/cargo-source-package.mts';
+import { createDeterministicTar } from '../../../../tools/packaging/cargo-source-package.mts';
 import {
   canonicalGzipSync,
   readPortableArchiveEntries,
-} from '../../../tools/packaging/portable-archive.mts';
-import { hasCanonicalReleaseStagingMode } from '../../../tools/packaging/release-notices.mts';
+} from '../../../../tools/packaging/portable-archive.mts';
+import { hasCanonicalReleaseStagingMode } from '../../../../tools/packaging/release-notices.mts';
 import {
-  assertExtensionUpstreamLicensesInEntries,
   assertExtensionUpstreamLicensesInArchive,
   assertExtensionUpstreamLicensesInDirectory,
+  assertExtensionUpstreamLicensesInEntries,
   assertSupportedExtensionUpstreamSpdxId,
-  externalReleaseExtensionSqlNames,
   extensionCarrierLegalContract,
   extensionCarrierLegalFileInventory,
   extensionMavenLicenses,
   extensionRegistryLicense,
-  stageExtensionUpstreamLicenses,
   extensionUpstreamLicenseFileInventory,
   extensionUpstreamLicenseRows,
+  externalReleaseExtensionSqlNames,
+  stageExtensionUpstreamLicenses,
   validateExtensionUpstreamLicenseContract,
-} from './extension-upstream-licenses.mts';
+} from '../../tools/extension-upstream-licenses.mts';
 
-const ROOT = path.resolve(import.meta.dirname, '../../..');
+const ROOT = path.resolve(import.meta.dirname, '../../../..');
 
 test('every active external release has an exact upstream license contract', () => {
   const rows = validateExtensionUpstreamLicenseContract();
@@ -113,7 +113,7 @@ test('committed legal bytes stage every active external release without source c
   const root = mkdtempSync(path.join(tmpdir(), 'external-license-clean-stage-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const missingCheckouts = process.env.OLIPHAUNT_EXTENSION_SOURCE_CHECKOUT_ROOT;
-  assert.ok(missingCheckouts, 'run bash src/extensions/tools/extension-upstream-licenses.test.sh');
+  assert.ok(missingCheckouts, 'run moon run extensions:packaging-unit');
   assert.equal(existsSync(missingCheckouts), false);
   for (const sqlName of externalReleaseExtensionSqlNames()) {
     const stage = path.join(root, sqlName);

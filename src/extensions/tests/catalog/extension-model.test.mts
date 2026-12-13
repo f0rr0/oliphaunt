@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,8 +9,12 @@ import {
   observedWasixModes,
   sourceDigest,
   sourceDigestInputs,
-} from './extension-evidence.mts';
-import { discoverCatalog, extensionProjections, readJson } from './extension-projections.mts';
+} from '../../tools/extension-evidence.mts';
+import {
+  discoverCatalog,
+  extensionProjections,
+  readJson,
+} from '../../tools/extension-projections.mts';
 
 const identity = { commit: '1'.repeat(40), tree: '2'.repeat(40) };
 const catalog = { extensions: [{ id: 'vector', 'sql-name': 'vector' }] };
@@ -137,10 +141,9 @@ test('extension projections retain dependency and runtime data while deriving mo
     mavenArtifact: row['maven-artifact'],
   }));
   const outputs = extensionProjections(source, releases);
-  assert.deepEqual(
-    JSON.parse(outputs.get('src/extensions/generated/sdk/extensions.json')!),
-    metadata,
-  );
+  const projected = outputs.get('src/extensions/generated/sdk/extensions.json');
+  assert(projected);
+  assert.deepEqual(JSON.parse(projected), metadata);
   const postgis = metadata.extensions.find((row: any) => row['sql-name'] === 'postgis');
   assert.deepEqual(postgis['native-module-stems'], [
     'postgis-3',
@@ -160,7 +163,8 @@ test('extension projections retain dependency and runtime data while deriving mo
   extension.control['default-version'] = '9.8.7';
   const updated = extensionProjections(source, releases).get(
     'src/extensions/generated/mobile/static-extensions.tsv',
-  )!;
+  );
+  assert(updated);
   assert(updated.includes('-DPG_TEXTSEARCH_VERSION="9.8.7"'));
   assert(!updated.includes('@EXTVERSION@'));
 });

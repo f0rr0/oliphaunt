@@ -5,7 +5,7 @@ import {
   androidExtensionLegalCatalog,
   checkAndroidExtensionLegalCatalog,
   readAndroidExtensionLegalCatalogMetadata,
-} from './android-extension-legal-catalog.mts';
+} from '../../tools/android-extension-legal-catalog.mts';
 
 function clone(value) {
   return structuredClone(value);
