@@ -5,6 +5,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 . "$script_dir/common.sh"
 . "$script_dir/mobile-static-extensions.sh"
 repo_root="$(oliphaunt_resolve_repo_root "$script_dir")"
+. "$repo_root/tools/packaging/apple/archives.sh"
 
 simulator_out="${OLIPHAUNT_IOS_SIMULATOR_OUT:-$repo_root/target/liboliphaunt-ios-simulator/out}"
 device_out="${OLIPHAUNT_IOS_DEVICE_OUT:-$repo_root/target/liboliphaunt-ios-device/out}"
@@ -452,22 +453,25 @@ require_dependency_inputs() {
   }
 }
 
-xcframework_ready() {
-  local extension="$1"
-  local xcframework
-  xcframework="$(xcframework_for "$extension")"
-  [ -d "$xcframework" ] || return 1
-  [ -f "$xcframework/Info.plist" ] || return 1
-  plutil -extract AvailableLibraries raw "$xcframework/Info.plist" >/dev/null 2>&1 || return 1
-}
-
-dependency_xcframework_ready() {
-  local dependency="$1"
-  local xcframework
-  xcframework="$(dependency_xcframework_for "$dependency")"
-  [ -d "$xcframework" ] || return 1
-  [ -f "$xcframework/Info.plist" ] || return 1
-  plutil -extract AvailableLibraries raw "$xcframework/Info.plist" >/dev/null 2>&1 || return 1
+# Keep the build receipt outside the carriers. A path or a parseable plist
+# alone says nothing about the bytes a local build would reuse.
+assembly_digest() {
+  {
+    xcodebuild -version
+    shasum -a 256 "$script_dir/build-ios-extension-xcframeworks.sh" "$repo_root/tools/packaging/apple/archives.sh"
+    find "$headers_dir" -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+    local extension dependency
+    for extension in "${selected_extensions[@]}"; do
+      shasum -a 256 "$(archive_for "$simulator_out" "$extension" simulator)" \
+        "$(archive_for "$device_out" "$extension" device)" "$(archive_for "$macos_out" "$extension" macos)"
+      find "$(xcframework_for "$extension")" -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+    done
+    for dependency in ${selected_dependencies[@]+"${selected_dependencies[@]}"}; do
+      shasum -a 256 "$(dependency_archive_for "$dependency" simulator)" \
+        "$(dependency_archive_for "$dependency" device)" "$(dependency_archive_for "$dependency" macos)"
+      find "$(dependency_xcframework_for "$dependency")" -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+    done
+  } | shasum -a 256 | awk '{print $1}'
 }
 
 build_extension_xcframework() {
@@ -480,11 +484,10 @@ build_extension_xcframework() {
   xcframework="$(xcframework_for "$extension")"
   rm -rf "$out_dir/$stem"
   mkdir -p "$out_dir/$stem"
-  xcodebuild -create-xcframework \
+  oliphaunt_create_xcframework "$xcframework" \
     -library "$simulator_archive" -headers "$headers_dir" \
     -library "$device_archive" -headers "$headers_dir" \
-    -library "$macos_archive" -headers "$headers_dir" \
-    -output "$xcframework" >/dev/null
+    -library "$macos_archive" -headers "$headers_dir" >/dev/null
 }
 
 build_dependency_xcframework() {
@@ -496,15 +499,19 @@ build_dependency_xcframework() {
   xcframework="$(dependency_xcframework_for "$dependency")"
   rm -rf "$out_dir/dependencies/$dependency"
   mkdir -p "$out_dir/dependencies/$dependency"
-  xcodebuild -create-xcframework \
+  oliphaunt_create_xcframework "$xcframework" \
     -library "$simulator_archive" -headers "$headers_dir" \
     -library "$device_archive" -headers "$headers_dir" \
-    -library "$macos_archive" -headers "$headers_dir" \
-    -output "$xcframework" >/dev/null
+    -library "$macos_archive" -headers "$headers_dir" >/dev/null
 }
 
 write_manifest() {
   {
+    if [ "${#selected_extensions[@]}" -gt 0 ]; then
+      local digest
+      digest="$(assembly_digest)"
+      printf 'assemblySha256=%s\n' "$digest"
+    fi
     printf 'packageLayout=oliphaunt-ios-extension-xcframeworks-v1\n'
     printf 'extensions=%s\n' "$(join_csv ${selected_extensions[@]+"${selected_extensions[@]}"})"
     printf 'nativeModuleStems=%s\n' "$(join_csv ${selected_stems[@]+"${selected_stems[@]}"})"
@@ -533,6 +540,11 @@ write_manifest() {
 
 manifest_ready() {
   [ -f "$manifest_file" ] || return 1
+  if [ "${#selected_extensions[@]}" -gt 0 ]; then
+    local digest
+    digest="$(assembly_digest)" || return 1
+    grep -Fx "assemblySha256=$digest" "$manifest_file" >/dev/null || return 1
+  fi
   grep -Fx "packageLayout=oliphaunt-ios-extension-xcframeworks-v1" "$manifest_file" >/dev/null || return 1
   grep -Fx "extensions=$(join_csv ${selected_extensions[@]+"${selected_extensions[@]}"})" "$manifest_file" >/dev/null || return 1
   grep -Fx "nativeModuleStems=$(join_csv ${selected_stems[@]+"${selected_stems[@]}"})" "$manifest_file" >/dev/null || return 1
@@ -561,32 +573,12 @@ fi
 
 for extension in "${selected_extensions[@]}"; do
   require_inputs "$extension"
-  case "$mode" in
-    check)
-      xcframework_ready "$extension" || {
-        echo "iOS extension XCFramework for $extension is missing or stale" >&2
-        exit 1
-      }
-      ;;
-    build)
-      build_extension_xcframework "$extension"
-      ;;
-  esac
+  if [ "$mode" = build ]; then build_extension_xcframework "$extension"; fi
 done
 
 for dependency in ${selected_dependencies[@]+"${selected_dependencies[@]}"}; do
   require_dependency_inputs "$dependency"
-  case "$mode" in
-    check)
-      dependency_xcframework_ready "$dependency" || {
-        echo "iOS dependency XCFramework for $dependency is missing or stale" >&2
-        exit 1
-      }
-      ;;
-    build)
-      build_dependency_xcframework "$dependency"
-      ;;
-  esac
+  if [ "$mode" = build ]; then build_dependency_xcframework "$dependency"; fi
 done
 
 case "$mode" in

@@ -51,6 +51,9 @@ tasks:
       - "oliphaunt-mobile-bindings:generate"
       - {target: "oliphaunt-mobile-bindings:cargo-sources", cacheStrategy: hash}
     command: "bash tools/build-bindings-xcframework.sh"
+    inputs:
+      - "**/*"
+      - "/tools/packaging/apple/archives.sh"
     outputs:
       - "/target/oliphaunt-swift/release-assets/*"
       - "/target/mobile-bindings/generated/OliphauntNativeBindings.swift"

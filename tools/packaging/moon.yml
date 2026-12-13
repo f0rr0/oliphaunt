@@ -22,6 +22,24 @@ fileGroups:
     - "*.{mjs,mts}"
     - "!*.test.{mjs,mts}"
 tasks:
+  apple-archives:
+    tags: [quality, unit, requires-apple]
+    command: bash tools/packaging/apple/archives.test.sh
+    inputs:
+      - apple/**/*
+      - strip-native-binaries.sh
+      - windows-vc-runtime-policy.json
+      - "@group(source)"
+      - /.github/actions/setup-apple/**/*
+      - /src/native/runtime/bin/build-ios-extension-xcframeworks.sh
+      - /src/native/runtime/bin/common.sh
+      - /src/native/runtime/bin/mobile-static-extensions.sh
+      - /src/native/runtime/include/**/*
+      - /src/native/runtime/tools/validate-ios-carrier-zips.mts
+      - /src/extensions/generated/mobile/**/*
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   test:
     tags:
       - quality

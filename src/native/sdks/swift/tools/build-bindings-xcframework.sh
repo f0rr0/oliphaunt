@@ -3,6 +3,7 @@ set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 [[ "$(uname -s)" == Darwin ]] || { echo "XCFramework assembly requires Xcode on macOS" >&2; exit 2; }
+. "$root/tools/packaging/apple/archives.sh"
 bash src/native/mobile-bindings/tools/generate.sh
 stage="$root/target/mobile-bindings/apple"
 mkdir -p "$stage/headers"
@@ -16,7 +17,7 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
   arguments+=(-library "${CARGO_TARGET_DIR:-$root/target}/$target/release/liboliphaunt_mobile_bindings.a" -headers "$stage/headers")
 done
 rm -rf "$stage/OliphauntNativeBindingsFFI.xcframework"
-xcodebuild -create-xcframework "${arguments[@]}" -output "$stage/OliphauntNativeBindingsFFI.xcframework"
+oliphaunt_create_xcframework "$stage/OliphauntNativeBindingsFFI.xcframework" "${arguments[@]}"
 for target in ios-arm64 ios-simulator-arm64 macos-arm64; do
   bash tools/dev/bun.sh tools/packaging/release-notices.mts stage \
     "$stage/OliphauntNativeBindingsFFI.xcframework/licenses/$target" --profile source-sdk
