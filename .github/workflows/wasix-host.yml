@@ -51,6 +51,7 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
+          cache-workspaces: ". -> target"
           cache-save-if: ${{ inputs.cache-save-if }}
 
       - name: Set up MSVC

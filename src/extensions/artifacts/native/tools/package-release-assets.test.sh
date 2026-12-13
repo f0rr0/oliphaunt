@@ -23,7 +23,7 @@ printf 'select 1;\n' > "$sql/pgtap--1.3.5.sql"
 OLIPHAUNT_EXTENSION_PHASE=android-static bash "$producer"
 [ -d "$scratch/mobile/android-arm64-v8a/android-arm64/out" ]
 OLIPHAUNT_EXTENSION_PHASE=android-package bash "$producer"
-[ "$(find "$scratch/assets" -name '*-pgtap-*-runtime.tar.gz' | wc -l)" = 1 ]
+[ "$(find "$scratch/assets" -name '*-pgtap-*-runtime.tar.gz' | wc -l)" -eq 1 ]
 # A package-only invocation must fail on missing inputs, never rebuild them.
 if OLIPHAUNT_EXTENSION_PHASE=android-package OLIPHAUNT_EXTENSION_PRODUCTS=oliphaunt-extension-vector \
   bash "$producer" > "$scratch/missing-static.log" 2>&1; then

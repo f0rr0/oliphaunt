@@ -2091,6 +2091,28 @@ jobs:
     timeout-minutes: 360
     env:
       ASSET_PROFILE: release
+      WASIX_BUILD_CACHE_PATHS: |
+        target/liboliphaunt-pg18/source
+        target/oliphaunt-wasix/wasix-build/source-cache
+        target/oliphaunt-wasix/wasix-build/work/docker-oliphaunt
+        target/oliphaunt-wasix/wasix-build/work/icu-native
+        target/oliphaunt-wasix/wasix-build/work/icu-wasix
+        target/oliphaunt-wasix/wasix-build/work/icu-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/json-c-wasix
+        target/oliphaunt-wasix/wasix-build/work/json-c-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/libiconv-wasix
+        target/oliphaunt-wasix/wasix-build/work/libiconv-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/libxml2-wasix
+        target/oliphaunt-wasix/wasix-build/work/libxml2-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/openssl-wasix
+        target/oliphaunt-wasix/wasix-build/work/openssl-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/proj-wasix
+        target/oliphaunt-wasix/wasix-build/work/proj-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/sqlite-wasix
+        target/oliphaunt-wasix/wasix-build/work/sqlite-wasix-build
+        target/oliphaunt-wasix/wasix-build/work/geos-wasix
+        target/oliphaunt-wasix/wasix-build/work/geos-wasix-build
+        target/oliphaunt-wasix/wasix-build/build
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -2105,42 +2127,41 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
+          cache-workspaces: ". -> target"
           cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
+
+      - name: Set up WASIX builder
+        id: wasix-builder
+        uses: ./.github/actions/setup-wasix-builder
+        with:
+          cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
+
+      - name: Identify WASIX compilation inputs
+        id: wasix-prefix
+        env:
+          RECIPE: ${{ steps.wasix-builder.outputs.recipe-sha256 }}
+          TOOLCHAIN: ${{ hashFiles('src/wasix/runtime/toolchain.toml') }}
+        run: |
+          [[ "$RECIPE" =~ ^[0-9a-f]{64}$ && "$TOOLCHAIN" =~ ^[0-9a-f]{64}$ ]]
+          echo "prefix=wasix-build-v3-$RUNNER_OS-$RUNNER_ARCH-$ASSET_PROFILE-$RECIPE-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"
 
       - name: Restore WASIX compilation cache
         id: wasix-build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            target/liboliphaunt-pg18/source
-            target/oliphaunt-wasix/wasix-build/source-cache
-            target/oliphaunt-wasix/wasix-build/work/docker-oliphaunt
-            target/oliphaunt-wasix/wasix-build/work/icu-native
-            target/oliphaunt-wasix/wasix-build/work/icu-wasix
-            target/oliphaunt-wasix/wasix-build/work/icu-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/json-c-wasix
-            target/oliphaunt-wasix/wasix-build/work/json-c-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/libiconv-wasix
-            target/oliphaunt-wasix/wasix-build/work/libiconv-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/libxml2-wasix
-            target/oliphaunt-wasix/wasix-build/work/libxml2-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/openssl-wasix
-            target/oliphaunt-wasix/wasix-build/work/openssl-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/proj-wasix
-            target/oliphaunt-wasix/wasix-build/work/proj-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/sqlite-wasix
-            target/oliphaunt-wasix/wasix-build/work/sqlite-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/geos-wasix
-            target/oliphaunt-wasix/wasix-build/work/geos-wasix-build
-            target/oliphaunt-wasix/wasix-build/build
-          key: wasix-build-v2-${{ runner.os }}-${{ env.ASSET_PROFILE }}-${{ hashFiles('tools/dev/acquisition.sh', 'src/wasix/runtime/assets/build/docker/Dockerfile.dockerignore', 'src/wasix/runtime/toolchain.toml', 'src/wasix/runtime/assets/build/docker/Dockerfile', 'src/wasix/runtime/assets/build/docker/*.sh', '!src/wasix/runtime/assets/build/docker/*.test.sh') }}-${{ github.event.pull_request.head.sha || github.sha }}
-          restore-keys: |
-            wasix-build-v2-${{ runner.os }}-${{ env.ASSET_PROFILE }}-${{ hashFiles('tools/dev/acquisition.sh', 'src/wasix/runtime/assets/build/docker/Dockerfile.dockerignore', 'src/wasix/runtime/toolchain.toml', 'src/wasix/runtime/assets/build/docker/Dockerfile', 'src/wasix/runtime/assets/build/docker/*.sh', '!src/wasix/runtime/assets/build/docker/*.test.sh') }}-
+          path: ${{ env.WASIX_BUILD_CACHE_PATHS }}
+          key: ${{ steps.wasix-prefix.outputs.prefix }}${{ github.event.pull_request.head.sha || github.sha }}
+          restore-keys: ${{ steps.wasix-prefix.outputs.prefix }}
 
-      - name: Set up WASIX builder
-        uses: ./.github/actions/setup-wasix-builder
-        with:
-          cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
+      - name: Report WASIX compilation cache restore
+        env:
+          EXACT_HIT: ${{ steps.wasix-build-cache.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.wasix-build-cache.outputs.cache-matched-key }}
+        run: |
+          restore=miss
+          if [[ -n "$MATCHED_KEY" ]]; then restore=prefix; fi
+          if [[ "$EXACT_HIT" == true ]]; then restore=exact; fi
+          echo "WASIX compilation cache restore=$restore"
 
       - name: Install Wasmer LLVM 22.1 for WASIX cluster-seed generation
         uses: ./.github/actions/setup-wasmer-llvm
@@ -2162,29 +2183,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            target/liboliphaunt-pg18/source
-            target/oliphaunt-wasix/wasix-build/source-cache
-            target/oliphaunt-wasix/wasix-build/work/docker-oliphaunt
-            target/oliphaunt-wasix/wasix-build/work/icu-native
-            target/oliphaunt-wasix/wasix-build/work/icu-wasix
-            target/oliphaunt-wasix/wasix-build/work/icu-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/json-c-wasix
-            target/oliphaunt-wasix/wasix-build/work/json-c-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/libiconv-wasix
-            target/oliphaunt-wasix/wasix-build/work/libiconv-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/libxml2-wasix
-            target/oliphaunt-wasix/wasix-build/work/libxml2-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/openssl-wasix
-            target/oliphaunt-wasix/wasix-build/work/openssl-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/proj-wasix
-            target/oliphaunt-wasix/wasix-build/work/proj-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/sqlite-wasix
-            target/oliphaunt-wasix/wasix-build/work/sqlite-wasix-build
-            target/oliphaunt-wasix/wasix-build/work/geos-wasix
-            target/oliphaunt-wasix/wasix-build/work/geos-wasix-build
-            target/oliphaunt-wasix/wasix-build/build
-          key: wasix-build-v2-${{ runner.os }}-${{ env.ASSET_PROFILE }}-${{ hashFiles('tools/dev/acquisition.sh', 'src/wasix/runtime/assets/build/docker/Dockerfile.dockerignore', 'src/wasix/runtime/toolchain.toml', 'src/wasix/runtime/assets/build/docker/Dockerfile', 'src/wasix/runtime/assets/build/docker/*.sh', '!src/wasix/runtime/assets/build/docker/*.test.sh') }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ env.WASIX_BUILD_CACHE_PATHS }}
+          key: ${{ steps.wasix-build-cache.outputs.cache-primary-key }}
 
       - name: Upload portable WASIX tools compiler outputs
         if: ${{ contains(fromJson(needs.affected.outputs.job_targets)['liboliphaunt-wasix-runtime'], 'postgres-tools-wasix:compiler-output') }}

@@ -87,7 +87,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: liboliphaunt-native-extension-ccache-v2-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-android/**', 'tools/dev/android-sdk.toml', '.github/actions/setup-apple/**', '.github/scripts/setup-native-build-tools.sh', 'src/third-party/postgres/**', 'src/third-party/icu/**', 'src/third-party/openssl/**', 'src/native/runtime/sources/**', 'src/extensions/contracts/**', 'src/extensions/catalog/extensions.source.json', 'src/extensions/catalog/native-components.toml', 'src/extensions/external/postgis/tools/preprocess-sql.mts', 'src/extensions/contrib/postgres18.toml', 'src/extensions/external/*/source.toml', 'src/extensions/external/*/recipe.toml', 'src/extensions/external/*/dependencies/**/source.toml', 'src/extensions/external/*/dependencies/**/recipe.toml', 'src/extensions/external/*/patches/**', 'src/extensions/external/*/dependencies/**/patches/**', 'src/extensions/generated/extensions.catalog.json', 'src/extensions/generated/contrib-build.tsv', 'src/extensions/generated/pgxs-build.tsv', 'src/extensions/generated/mobile/static-extensions.tsv', 'src/extensions/generated/mobile/static-registry.json', 'src/native/runtime/bin/build-*.sh', '!src/native/runtime/bin/*.test.sh', 'src/extensions/artifacts/native/tools/build-windows-extensions.sh', 'src/extensions/artifacts/native/tools/windows-extension-sources.mts', 'src/extensions/external/postgis/tools/windows/**', 'src/native/runtime/bin/build-output.bash', 'src/native/runtime/bin/common.sh', 'src/native/runtime/bin/fetch-pinned-git-checkout.sh', 'src/third-party/icu/tools/build.sh', 'src/native/runtime/bin/mobile-*.sh', 'src/native/runtime/bin/postgis-dependency-cache.sh', 'src/native/runtime/bin/postgres-backend-objects.mk', 'src/native/postgres-tools/crates/tools/Cargo.toml', 'src/native/postgres-tools/crates/tools/build.rs', 'src/native/postgres-tools/crates/tools/src/**', 'src/native/runtime/include/**', 'src/native/runtime/patches/**', 'src/extensions/contrib/portable-uuid/**', 'src/native/runtime/postgres18/**', 'src/native/runtime/src/**') }}
+          # GitHub stores immutable snapshots. ccache validates individual objects
+          # against the compiler, flags, sources and headers after a prefix restore.
+          key: liboliphaunt-native-extension-ccache-v2-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
           restore-keys: |
             liboliphaunt-native-extension-ccache-v2-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
 
@@ -134,9 +136,27 @@ jobs:
         if: ${{ matrix.target == 'ios-xcframework' }}
         run: bun src/native/runtime/tools/validate-ios-carrier-zips.mts --root target/extensions/native/release-assets/ios-xcframework
 
+      - name: Measure native extension compiler reuse
+        id: compiler_reuse
+        if: ${{ steps.restore_extension_ccache.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          EXACT_HIT: ${{ steps.restore_extension_ccache.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restore_extension_ccache.outputs.cache-matched-key }}
+        run: |
+          restore=miss
+          if [[ -n "$MATCHED_KEY" ]]; then restore=prefix; fi
+          if [[ "$EXACT_HIT" == true ]]; then restore=exact; fi
+          echo "Native extension compiler cache restore=$restore"
+          # setup-native-build-tools zeros the counters after restore.
+          ccache --print-stats | awk '
+            $1 == "cache_miss" { print "misses=" $2 > ENVIRON["GITHUB_OUTPUT"] }
+            $1 ~ /^(cache_miss|direct_cache_hit|preprocessed_cache_hit)$/ { print }
+          '
+
       - name: Save native extension compiler cache
         id: save_extension_ccache
-        if: ${{ (matrix.target == 'ios-xcframework' || startsWith(matrix.target, 'android-')) && inputs.phase != 'android-package' && inputs.cache-save-if && steps.restore_extension_ccache.outputs.cache-hit != 'true' }}
+        if: ${{ inputs.cache-save-if && steps.restore_extension_ccache.outputs.cache-hit != 'true' && steps.compiler_reuse.outputs.misses > 0 }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

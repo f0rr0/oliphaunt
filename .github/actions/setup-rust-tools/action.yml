@@ -15,9 +15,9 @@ inputs:
     required: false
     default: "true"
   cache-workspaces:
-    description: Workspace mapping for Swatinem/rust-cache.
+    description: Explicit Cargo workspace -> target mappings. Empty skips cache restore and save.
     required: false
-    default: ". -> target"
+    default: ""
   cache-save-if:
     description: Expression string passed to Swatinem/rust-cache save-if.
     required: false
@@ -51,9 +51,12 @@ runs:
         components: ${{ inputs.components }}
 
     - name: Cache Cargo output
-      if: ${{ inputs.cache == 'true' }}
+      # rust-cache runs cargo metadata and cleans target in its post step.
+      # Toolchain setup alone does not grant ownership of the checkout's target/.
+      if: ${{ inputs.cache == 'true' && inputs.cache-workspaces != '' }}
       uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
       with:
+        cache-bin: false
         workspaces: ${{ inputs.cache-workspaces }}
         save-if: ${{ inputs.cache-save-if }}
 
