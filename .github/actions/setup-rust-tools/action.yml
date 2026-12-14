@@ -60,12 +60,17 @@ runs:
         workspaces: ${{ inputs.cache-workspaces }}
         save-if: ${{ inputs.cache-save-if }}
 
+    - name: Install pinned Windows ripgrep
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      run: bash .github/actions/setup-rust-tools/install-windows-ripgrep.sh
+
     - name: Find ripgrep
       id: ripgrep
       shell: bash
       run: |
         set -euo pipefail
-        if command -v rg >/dev/null 2>&1; then
+        if [[ "$RUNNER_OS" == Windows ]] || command -v rg >/dev/null 2>&1; then
           rg --version
           echo 'installed=true' >> "$GITHUB_OUTPUT"
         fi
