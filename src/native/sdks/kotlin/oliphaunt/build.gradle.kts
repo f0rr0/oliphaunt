@@ -64,7 +64,7 @@ plugins {
     id("org.jetbrains.kotlin.multiplatform")
     alias(libs.plugins.kover)
     alias(libs.plugins.maven.publish)
-    alias(libs.plugins.spotless)
+    id("com.diffplug.spotless")
 }
 
 group = providers.gradleProperty("GROUP").orElse("dev.oliphaunt").get()
