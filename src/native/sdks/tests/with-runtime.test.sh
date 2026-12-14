@@ -3,12 +3,10 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/bin" "$scratch/assets" "$scratch/payload/lib" "$scratch/payload/runtime/bin"
-cat > "$scratch/bin/bun" <<'BUN'
-#!/usr/bin/env bash
-printf '1.0.0\n'
-BUN
-chmod +x "$scratch/bin/bun"
+mkdir -p "$scratch/assets" "$scratch/payload/lib" "$scratch/payload/runtime/bin"
+version="$(bun tools/release/product-version.mts version liboliphaunt-native)"
+tools_version="$(bun tools/release/product-version.mts version postgres-tools-native)"
+broker_version="$(bun tools/release/product-version.mts version oliphaunt-broker)"
 . src/native/runtime/tools/runtime-preflight.sh
 target="$(oliphaunt_runtime_native_host_target_id)"
 case "$target" in
@@ -21,9 +19,8 @@ for tool in initdb postgres; do
   printf '#!/bin/sh\nexit 0\n' > "$scratch/payload/runtime/bin/$tool"
   chmod +x "$scratch/payload/runtime/bin/$tool"
 done
-archive="$scratch/assets/liboliphaunt-1.0.0-$target.tar.gz"
-tar -czf "$archive" -C "$scratch/payload" .
-export PATH="$scratch/bin:$PATH"
+archive="$scratch/assets/liboliphaunt-$version-$target.tar.gz"
+bun tools/packaging/archive-directory.mts "$scratch/payload" "$archive"
 export OLIPHAUNT_LIBOLIPHAUNT_RELEASE_ASSETS="$scratch/assets"
 export OLIPHAUNT_INITDB=/must/not/use/a/previous/runtime
 export LD_LIBRARY_PATH="$scratch/existing-library-path"
@@ -35,10 +32,10 @@ export LD_LIBRARY_PATH="$scratch/existing-library-path"
   printf "%s\n" "$OLIPHAUNT_INSTALL_DIR" > "$1/staged"
 ' -- "$scratch"
 test ! -e "$(cat "$scratch/staged")"
-tar -czf "$scratch/assets/oliphaunt-tools-1.0.0-$target.tar.gz" -C "$scratch/payload" .
+bun tools/packaging/archive-directory.mts "$scratch/payload" "$scratch/assets/oliphaunt-tools-$tools_version-$target.tar.gz"
 mkdir -p "$scratch/broker/bin"
 cp "$scratch/payload/runtime/bin/postgres" "$scratch/broker/bin/oliphaunt-broker"
-tar -czf "$scratch/assets/oliphaunt-broker-1.0.0-$target.tar.gz" -C "$scratch/broker" .
+bun tools/packaging/archive-directory.mts "$scratch/broker" "$scratch/assets/oliphaunt-broker-$broker_version-$target.tar.gz"
 export OLIPHAUNT_POSTGRES_TOOLS_RELEASE_ASSETS="$scratch/assets"
 export OLIPHAUNT_BROKER_RELEASE_ASSETS="$scratch/assets"
 "$BASH" src/native/sdks/tests/with-runtime.sh --tools --broker bash -c '
@@ -49,7 +46,7 @@ status=0
 "$BASH" src/native/sdks/tests/with-runtime.sh bash -c 'exit 43' || status=$?
 test "$status" = 43
 rm "$scratch/payload/runtime/bin/initdb"
-tar -czf "$archive" -C "$scratch/payload" .
+bun tools/packaging/archive-directory.mts "$scratch/payload" "$archive"
 if "$BASH" src/native/sdks/tests/with-runtime.sh true > "$scratch/missing.log" 2>&1; then
   echo 'incomplete runtime accepted' >&2; exit 1
 fi

@@ -133,6 +133,7 @@ tasks:
       - "gradlew"
       - "tools/test-native-bindings.sh"
       - "/src/native/sdks/tests/with-runtime.sh"
+      - "@group(release-archive-contract)"
       - "/src/native/runtime/tools/runtime-preflight.sh"
       - project: "shared-test-fixtures"
         group: "fixtures"

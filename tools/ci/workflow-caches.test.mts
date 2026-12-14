@@ -137,15 +137,26 @@ test('Rust setup follows the repository pin and rejects an unpinned override', (
       ({ id }) => id === 'toolchain',
     );
     const output = path.join(scratch, 'output');
-    writeFileSync(path.join(scratch, 'rust-toolchain.toml'), '[toolchain]\nchannel = "9.8.7"\n');
+    writeFileSync(
+      path.join(scratch, 'rust-toolchain.toml'),
+      '[toolchain]\nchannel = "9.8.7"\ncomponents = ["rustfmt", "clippy"]\n',
+    );
     const run = (version) =>
       execFileSync('bash', ['-eu', '-c', step.run], {
         cwd: scratch,
-        env: { ...process.env, TOOLCHAIN_INPUT: version, GITHUB_OUTPUT: output },
+        env: {
+          ...process.env,
+          TOOLCHAIN_INPUT: version,
+          COMPONENTS_INPUT: 'rustfmt,llvm-tools-preview',
+          GITHUB_OUTPUT: output,
+        },
         stdio: 'pipe',
       });
     run('');
-    assert.equal(readFileSync(output, 'utf8'), 'version=9.8.7\n');
+    assert.equal(
+      readFileSync(output, 'utf8'),
+      'version=9.8.7\ncomponents=rustfmt,clippy,llvm-tools-preview\n',
+    );
     run('1.99.0');
     assert.match(readFileSync(output, 'utf8'), /version=1[.]99[.]0/u);
     assert.throws(() => run('stable'), /expected a pinned Rust version/u);

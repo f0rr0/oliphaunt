@@ -21,6 +21,19 @@ oliphaunt_runtime_native_host_target_id() {
   esac
 }
 
+# Extract the same release formats for C and installed SDK consumers.
+# The destination is a private staging directory, replaced after validation.
+oliphaunt_runtime_extract_desktop_asset() (
+  case "$1" in
+    windows-*) extension=zip ;;
+    *) extension=tar.gz ;;
+  esac
+  tools/dev/bun.sh - "$2.$extension" "$3" <<'TS'
+import { extractPortableArchiveTree } from './tools/packaging/portable-archive.mts';
+extractPortableArchiveTree(process.argv[2], process.argv[3]);
+TS
+)
+
 oliphaunt_runtime_native_host_work_root() {
   if [ -n "${OLIPHAUNT_WORK_ROOT:-}" ]; then
     printf '%s\n' "$OLIPHAUNT_WORK_ROOT"

@@ -2,6 +2,7 @@
 set -euo pipefail
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 cd "$root"
+. src/native/runtime/tools/runtime-preflight.sh
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64 | Linux:amd64)
     target=linux-x64-gnu
@@ -38,18 +39,10 @@ case "$target" in
     asset_dir="$(cygpath -u "$asset_dir")"
     ;;
 esac
-extension=tar.gz
-[ "$target" != windows-x64-msvc ] || extension=zip
-archive="$asset_dir/liboliphaunt-$version-$target.$extension"
 test_root="$root/target/liboliphaunt/artifact-test-$target"
 stage="$test_root/package"
 rm -rf "$test_root"
-mkdir -p "$stage"
-if [ "$extension" = zip ]; then
-  unzip -q "$archive" -d "$stage"
-else
-  tar -xzf "$archive" -C "$stage"
-fi
+oliphaunt_runtime_extract_desktop_asset "$target" "$asset_dir/liboliphaunt-$version-$target" "$stage"
 case "$target" in
   linux-*) bash tools/packaging/check-linux-consumer-baseline.sh --target "$target" --root "$stage" ;;
 esac
