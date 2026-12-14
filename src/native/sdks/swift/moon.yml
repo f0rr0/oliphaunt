@@ -123,6 +123,7 @@ tasks:
       - "liboliphaunt-native:package-runtime-desktop-target"
     inputs:
       - "/src/native/sdks/tests/with-runtime.sh"
+      - "@group(release-archive-contract)"
       - project: "shared-test-fixtures"
         group: "fixtures"
       - project: "cluster-seed-contract"

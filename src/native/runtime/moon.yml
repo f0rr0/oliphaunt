@@ -380,6 +380,8 @@ tasks:
     inputs:
       - $OLIPHAUNT_CI_TARGET
       - tools/test-desktop-artifact.sh
+      - tools/runtime-preflight.sh
+      - "@group(release-archive-contract)"
       - tools/run-host-c-smoke.sh
       - tools/native-smoke-data.mts
       - smoke/**/*
