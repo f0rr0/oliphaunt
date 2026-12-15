@@ -53,6 +53,8 @@ while IFS= read -r -d '' file; do
     fi
   elif [ "$kind" = macho ] || { [ "$kind" = archive ] && [ "$host" = Darwin ]; }; then
     tool="${OLIPHAUNT_MACHO_STRIP:-${OLIPHAUNT_STRIP:-}}"
+    # Apple strip rewrites static archive member dates in a separate process.
+    export ZERO_AR_DATE=1
     if [ -z "$tool" ] && [ "$host" = Darwin ]; then tool="$(xcrun --find strip 2>/dev/null || true)"; fi
     [ -n "$tool" ] || tool="$(command -v strip || true)"
     flags=(-S)

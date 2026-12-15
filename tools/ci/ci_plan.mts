@@ -77,17 +77,7 @@ const REACT_NATIVE_ANDROID_REPRESENTATIVE_TARGETS = new Set(['android-x86_64']);
 export const NATIVE_EXTENSION_LIFECYCLE_JOB = 'native-extension-lifecycle';
 export const NATIVE_EXTENSION_LIFECYCLE_AGGREGATE_JOB = 'native-extension-lifecycle-aggregate';
 export const NATIVE_EXTENSION_LIFECYCLE_EXHAUSTIVE_SHARD_COUNT = 3;
-export const BROAD_EXTENSION_INPUT_PROJECTS = new Set([
-  'extension-artifacts-native',
-  'extension-artifacts-wasix',
-  'oliphaunt-extension-contrib-pg18',
-  'extension-packages',
-  'liboliphaunt-native',
-  'liboliphaunt-wasix',
-  'postgres18',
-  'third-party-native',
-  'third-party-shared',
-]);
+
 function fail(message) {
   console.error(`${PREFIX}: ${message}`);
   process.exit(2);
@@ -616,32 +606,16 @@ export function selectedExtensionProductsForPlan(directProjects, tasks, jobs) {
   if (intersects(jobs, new Set(Object.keys(MOBILE_JOB_SURFACES)))) {
     return exactProducts;
   }
-  const selected = new Set([...directProjects].filter((project) => exactProducts.has(project)));
+  // Only independently released extensions can establish a focused scope.
+  // Shared, mixed and newly introduced owners keep the complete inventory.
+  const independent = new Set(exactExtensionReleaseProducts());
+  if ([...directProjects].some((project) => !independent.has(project))) return exactProducts;
+  const selected = new Set(directProjects);
   for (const target of tasks) {
     const project = target.split(':', 1)[0];
-    if (exactProducts.has(project)) {
-      selected.add(project);
-    }
+    if (exactProducts.has(project)) selected.add(project);
   }
-  if (intersects(directProjects, BROAD_EXTENSION_INPUT_PROJECTS)) {
-    return exactProducts;
-  }
-  if (tasks.has('extension-packages:package') && selected.size === 0) {
-    return exactProducts;
-  }
-  if (jobs.has('extension-packages') && selected.size === 0) {
-    return exactProducts;
-  }
-  if (
-    intersects(jobs, new Set(['extension-artifacts-native', 'extension-artifacts-wasix'])) &&
-    selected.size === 0
-  ) {
-    return exactProducts;
-  }
-  if (tasks.has('extension-packages:package-mobile') && selected.size === 0) {
-    return exactProducts;
-  }
-  return selected.size > 0 ? selected : null;
+  return selected.size > 0 ? selected : exactProducts;
 }
 
 export function extensionProductDependencyClosure(products) {

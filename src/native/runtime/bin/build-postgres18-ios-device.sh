@@ -8,6 +8,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$script_dir/mobile-postgis-extensions.sh"
 script_path="$script_dir/$(basename "$0")"
 repo_root="$(oliphaunt_resolve_repo_root "$script_dir")"
+. "$repo_root/tools/packaging/apple/archives.sh"
 . "$repo_root/tools/dev/acquisition.sh"
 . "$repo_root/src/third-party/postgres/fetch-source.sh"
 oliphaunt_mobile_target="ios-device"
@@ -232,6 +233,7 @@ desired_hash() {
     printf 'sdk_path=%s\n' "$sdk_path"
     xcodebuild -version
     xcrun --sdk iphoneos --show-sdk-version
+    shasum -a 256 "$repo_root/tools/packaging/apple/archives.sh"
     shasum -a 256 "$clang_path" "$clangxx_path" "$ar_path" "$ranlib_path" "$libtool_path"
     printf 'clang_path=%s\n' "$clang_path"
     printf 'clangxx_path=%s\n' "$clangxx_path"
@@ -799,25 +801,6 @@ build_mobile_static_extension_objects() {
     fi
     archive_mobile_static_extension_objects "$extension" "$object_dir" "$objects_file"
   done
-}
-
-archive_mobile_static_extension_objects() {
-  local extension="$1"
-  local object_dir="$2"
-  local objects_file="$3"
-  local stem archive
-  local -a archive_objects
-  stem="$(oliphaunt_mobile_static_extension_module_stem "$extension")"
-  archive="$object_dir/liboliphaunt_extension_$stem.a"
-  while IFS= read -r object; do
-    [ -n "$object" ] && archive_objects+=("$object")
-  done < "$objects_file"
-  rm -f "$archive"
-  "$libtool_path" -static -o "$archive" "${archive_objects[@]}"
-  if [ ! -s "$archive" ]; then
-    echo "mobile static extension $extension did not produce archive $archive" >&2
-    exit 1
-  fi
 }
 
 defined_c_symbols() {

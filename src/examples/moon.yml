@@ -30,6 +30,11 @@ owners:
   paths:
     "**/*": ["@oliphaunt/core"]
 
+fileGroups:
+  installed-mobile-app:
+    - "/.github/actions/run-mobile-e2e/**/*"
+    - "/.github/workflows/mobile-e2e.yml"
+
 tasks:
   browser-wasix-typecheck:
     tags: ["quality", "static", "browser", "wasix"]
@@ -76,6 +81,7 @@ tasks:
       - "oliphaunt-kotlin:package"
       - "oliphaunt-react-native:package"
     inputs:
+      - "@group(installed-mobile-app)"
       - "native/react-native-expo/**/*"
       - project: "oliphaunt-kotlin"
         group: "code"
@@ -138,6 +144,7 @@ tasks:
       - "oliphaunt-react-native:package"
       - "oliphaunt-swift:package"
     inputs:
+      - "@group(installed-mobile-app)"
       - "native/react-native-expo/**/*"
       - project: "oliphaunt-react-native"
         group: "code"

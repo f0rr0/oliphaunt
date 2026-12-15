@@ -110,6 +110,7 @@ tasks:
       - "oliphaunt-broker:build-release-assets"
     inputs:
       - "/src/native/sdks/tests/with-runtime.sh"
+      - "@group(release-archive-contract)"
       - "@group(cargo-workspace)"
       - project: "shared-test-fixtures"
         group: "fixtures"
@@ -281,6 +282,8 @@ tasks:
       bash src/native/sdks/tests/with-runtime.test.sh
     inputs:
       - "/src/native/sdks/tests/with-runtime*.sh"
+      - "/tools/packaging/archive-directory.mts"
+      - "@group(release-archive-contract)"
       - "/src/native/runtime/tools/runtime-preflight.sh"
       - "**/*"
       - "/src/query/rust/src/lib.rs"

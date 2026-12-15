@@ -19,9 +19,9 @@ inputs:
     required: false
     default: "true"
   cache-workspaces:
-    description: Workspace and target-directory mappings for the Cargo cache.
+    description: Explicit Cargo workspace -> target mappings. Empty skips cache restore and save.
     required: false
-    default: ". -> target"
+    default: ""
 
 runs:
   using: composite

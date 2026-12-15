@@ -148,7 +148,7 @@ make() { return 0; }
 ar() { "$fixture/bin/archive" "$@"; }
 ranlib() { return 0; }
 llvm_ar="$fixture/bin/archive"
-llvm_ranlib=/bin/true
+llvm_ranlib=true
 for builder in linux macos android-arm64; do
   file="$script_dir/build-postgres18-$builder.sh"
   for mode in custom off; do

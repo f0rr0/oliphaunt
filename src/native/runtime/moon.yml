@@ -49,6 +49,7 @@ owners:
       - "@oliphaunt/core"
 fileGroups:
   runtime:
+    - /tools/packaging/apple/archives.sh
     - bin/**/*
     - include/**/*
     - src/**/*
@@ -203,6 +204,7 @@ tasks:
     inputs:
       - /src/native/runtime/bin/build-ios-extension-xcframeworks.sh
       - /src/native/runtime/bin/build-ios-extension-xcframeworks.test.sh
+      - /tools/packaging/apple/archives.sh
       - /src/native/runtime/bin/common.sh
       - /src/native/runtime/bin/mobile-static-extensions.sh
       - /src/native/runtime/include/oliphaunt.h
@@ -378,6 +380,8 @@ tasks:
     inputs:
       - $OLIPHAUNT_CI_TARGET
       - tools/test-desktop-artifact.sh
+      - tools/runtime-preflight.sh
+      - "@group(release-archive-contract)"
       - tools/run-host-c-smoke.sh
       - tools/native-smoke-data.mts
       - smoke/**/*

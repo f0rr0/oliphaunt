@@ -22,6 +22,33 @@ tasks:
     toolchains: ["system"]
     options:
       cache: false
+  msvc-smoke:
+    tags: ["quality", "smoke", "requires-msvc", "requires-rust"]
+    command: "bash .github/actions/setup-msvc/smoke.sh"
+    inputs:
+      - "actions/setup-msvc/**/*"
+      - "actions/setup-rust/**/*"
+      - "actions/setup-rust-tools/**/*"
+      - "/tools/dev/extract-pinned-binary.sh"
+      - "/tools/dev/acquisition.sh"
+      - "/tools/dev/curl-platform-flags.sh"
+      - "scripts/setup-msvc.ps1"
+      - "/src/native/runtime/bin/build-postgres18-windows.sh"
+      - "/rust-toolchain.toml"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  wasix-builder-smoke:
+    tags: ["quality", "smoke", "requires-wasix-builder"]
+    command: "bash .github/actions/setup-wasix-builder/smoke.sh"
+    inputs:
+      - "actions/setup-wasix-builder/**/*"
+      - "/src/wasix/postmaster/lib/common.sh"
+      - "/src/wasix/runtime/assets/build/docker/**/*"
+      - "/tools/dev/acquisition.sh"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   llvm-install-unit:
     tags: ["quality", "unit"]
     command: "bash .github/actions/setup-wasmer-llvm/install.test.sh"

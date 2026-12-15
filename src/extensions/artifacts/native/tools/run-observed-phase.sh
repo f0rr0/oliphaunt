@@ -130,7 +130,11 @@ printf '==> phase-start timestamp=%s label=%s log=%s jobs=%s\n' \
 set -m
 (
   TIMEFORMAT=$'\n==> phase-cpu elapsed_seconds=%3R user_seconds=%3U system_seconds=%3S'
+  # Keep time from losing the final command to Bash tail-exec optimization.
+  set +e
   time "$@"
+  status=$?
+  exit "$status"
 ) >"$log_path" 2>&1 &
 child_pid="$!"
 child_pgid="$child_pid"

@@ -97,7 +97,14 @@ npm_package_work_root="$(resolve_output_path "${OLIPHAUNT_NODE_ADDON_NPM_PACKAGE
 addon="$out_dir/oliphaunt_node.node"
 addon_file="$addon"
 mkdir -p "$out_dir" "$asset_dir" "$npm_package_dir"
-bash src/native/node-addon/tools/build-native.sh "$out_dir"
+# Moon gives packaging and the lifecycle test the same fresh build. Strip
+# only the packaging copy. Standalone callers still build from source.
+if [ "$#" -eq 0 ]; then
+  bash src/native/node-addon/tools/build-native.sh "$out_dir"
+else
+  [ "$#" -eq 1 ] && [ -s "$1" ] || { echo "expected one compiled Node addon" >&2; exit 2; }
+  cp "$1" "$addon_file"
+fi
 bash tools/packaging/strip-native-binaries.sh "$addon_file"
 
 if [ "$platform" = "windows" ]; then

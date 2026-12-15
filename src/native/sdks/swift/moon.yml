@@ -51,6 +51,9 @@ tasks:
       - "oliphaunt-mobile-bindings:generate"
       - {target: "oliphaunt-mobile-bindings:cargo-sources", cacheStrategy: hash}
     command: "bash tools/build-bindings-xcframework.sh"
+    inputs:
+      - "**/*"
+      - "/tools/packaging/apple/archives.sh"
     outputs:
       - "/target/oliphaunt-swift/release-assets/*"
       - "/target/mobile-bindings/generated/OliphauntNativeBindings.swift"
@@ -120,6 +123,7 @@ tasks:
       - "liboliphaunt-native:package-runtime-desktop-target"
     inputs:
       - "/src/native/sdks/tests/with-runtime.sh"
+      - "@group(release-archive-contract)"
       - project: "shared-test-fixtures"
         group: "fixtures"
       - project: "cluster-seed-contract"

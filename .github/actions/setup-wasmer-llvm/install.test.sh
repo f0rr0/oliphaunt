@@ -52,7 +52,7 @@ make_archive() {
   chmod 755 "$tree/bin/llvm-config"
   ln -s llvm-config "$tree/bin/llvm-config-link"
   ln -s llvm-config-link "$tree/bin/llvm-config-link-chain"
-  tar -cJf "$archive" -C "$tree" .
+  COPYFILE_DISABLE=1 tar --format ustar -cJf "$archive" -C "$tree" .
 }
 
 assert_no_partial_install() {

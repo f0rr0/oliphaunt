@@ -8,6 +8,7 @@ script_path="$script_dir/$(basename "${BASH_SOURCE[0]}")"
 . "$script_dir/mobile-static-extensions.sh"
 . "$script_dir/mobile-postgis-extensions.sh"
 repo_root="$(oliphaunt_resolve_repo_root "$script_dir")"
+. "$repo_root/tools/packaging/apple/archives.sh"
 
 oliphaunt_mobile_target="macos-arm64"
 pg_version="18.4"
@@ -179,6 +180,7 @@ desired_hash() {
     printf 'extensions=%s\n' "${mobile_static_extensions[*]-}"
     printf 'dependencies=%s\n' "$(selected_dependencies | paste -sd ',' -)"
     printf 'postgis_source_date_epoch=%s\n' "$(oliphaunt_postgis_reproducible_epoch)"
+    shasum -a 256 "$repo_root/tools/packaging/apple/archives.sh"
     shasum -a 256 "$script_path" "$script_dir/mobile-static-extensions.sh" "$script_dir/mobile-postgis-extensions.sh"
     shasum -a 256 "$(oliphaunt_mobile_static_specs_tsv)"
     shasum -a 256 \
@@ -263,23 +265,6 @@ build_static_dependencies() {
   build_openssl_dependency
   build_uuid_dependency
   build_postgis_mobile_static_dependencies
-}
-
-archive_mobile_static_extension_objects() {
-  local extension="$1"
-  local object_dir="$2"
-  local objects_file="$3"
-  local stem archive object
-  local -a archive_objects=()
-  stem="$(oliphaunt_mobile_static_extension_module_stem "$extension")"
-  archive="$object_dir/liboliphaunt_extension_$stem.a"
-  while IFS= read -r object; do
-    [ -n "$object" ] && archive_objects+=("$object")
-  done < "$objects_file"
-  [ "${#archive_objects[@]}" -gt 0 ] || fail "macOS static extension $extension has no object inputs"
-  rm -f "$archive"
-  "$libtool_path" -static -o "$archive" "${archive_objects[@]}"
-  [ -s "$archive" ] || fail "macOS static extension $extension did not produce $archive"
 }
 
 build_static_extension_objects() {

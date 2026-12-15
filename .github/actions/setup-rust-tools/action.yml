@@ -15,9 +15,9 @@ inputs:
     required: false
     default: "true"
   cache-workspaces:
-    description: Workspace mapping for Swatinem/rust-cache.
+    description: Explicit Cargo workspace -> target mappings. Empty skips cache restore and save.
     required: false
-    default: ". -> target"
+    default: ""
   cache-save-if:
     description: Expression string passed to Swatinem/rust-cache save-if.
     required: false
@@ -35,34 +35,51 @@ runs:
       shell: bash
       env:
         TOOLCHAIN_INPUT: ${{ inputs.toolchain }}
+        COMPONENTS_INPUT: ${{ inputs.components }}
+      # Install the full repo pin once, before parallel Cargo processes can
+      # race to add missing components through rustup on first use.
       run: |
         set -euo pipefail
-        version="$TOOLCHAIN_INPUT"
-        if [[ -z "$version" ]]; then
-          version="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)"
-        fi
-        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'expected a pinned Rust version' >&2; exit 1; }
-        echo "version=$version" >> "$GITHUB_OUTPUT"
+        bun -e '
+          const pin = Bun.TOML.parse(await Bun.file("rust-toolchain.toml").text()).toolchain;
+          const version = process.env.TOOLCHAIN_INPUT || pin.channel;
+          if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("expected a pinned Rust version");
+          const components = new Set(version === pin.channel ? pin.components : []);
+          for (const name of (process.env.COMPONENTS_INPUT || "").split(/[ ,]+/).filter(Boolean)) components.add(name);
+          for (const name of components) {
+            if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name)) throw Error("invalid Rust component");
+          }
+          console.log("version=" + version);
+          console.log("components=" + [...components].join(","));
+        ' >> "$GITHUB_OUTPUT"
 
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
       with:
         toolchain: ${{ steps.toolchain.outputs.version }}
-        components: ${{ inputs.components }}
+        components: ${{ steps.toolchain.outputs.components }}
 
     - name: Cache Cargo output
-      if: ${{ inputs.cache == 'true' }}
+      # rust-cache runs cargo metadata and cleans target in its post step.
+      # Toolchain setup alone does not grant ownership of the checkout's target/.
+      if: ${{ inputs.cache == 'true' && inputs.cache-workspaces != '' }}
       uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
       with:
+        cache-bin: false
         workspaces: ${{ inputs.cache-workspaces }}
         save-if: ${{ inputs.cache-save-if }}
+
+    - name: Install pinned Windows ripgrep
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      run: bash .github/actions/setup-rust-tools/install-windows-ripgrep.sh
 
     - name: Find ripgrep
       id: ripgrep
       shell: bash
       run: |
         set -euo pipefail
-        if command -v rg >/dev/null 2>&1; then
+        if [[ "$RUNNER_OS" == Windows ]] || command -v rg >/dev/null 2>&1; then
           rg --version
           echo 'installed=true' >> "$GITHUB_OUTPUT"
         fi

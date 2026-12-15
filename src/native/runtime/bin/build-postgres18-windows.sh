@@ -14,8 +14,8 @@ fail() {
   exit 1
 }
 case "$(uname -s)" in MINGW* | MSYS*) ;; *) fail 'run on Windows in Git Bash with an MSVC developer environment' ;; esac
-[ "$#" -le 1 ] || fail 'usage: build-postgres18-windows.sh [--check-current]'
-case "${1:-}" in '' | --check-current) ;; *) fail 'usage: build-postgres18-windows.sh [--check-current]' ;; esac
+[ "$#" -le 1 ] || fail 'usage: build-postgres18-windows.sh [--check-current|--check-msvc]'
+case "${1:-}" in '' | --check-current | --check-msvc) ;; *) fail 'usage: build-postgres18-windows.sh [--check-current|--check-msvc]' ;; esac
 native_path() { cygpath -m "$1"; }
 native() { MSYS2_ARG_CONV_EXCL='*' "$@"; }
 sha256() { oliphaunt_postgresql_sha256_file "$1"; }
@@ -78,7 +78,7 @@ selected() {
   return 1
 }
 
-configure_tools() {
+configure_msvc() {
   : "${VCToolsInstallDir:?Run Git Bash with the Visual Studio x64 developer environment; CI uses setup-msvc}"
   local msvc_bin tool perl_dir
   msvc_bin="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64"
@@ -97,6 +97,11 @@ configure_tools() {
   for tool in cl.exe link.exe lib.exe dumpbin.exe; do
     [ "$(native_path "$(command -v "$tool")")" = "$(native_path "$msvc_bin/$tool")" ] || fail "$tool is not from MSVC"
   done
+}
+
+configure_tools() {
+  configure_msvc
+  local tool
   case "$(command -v perl.exe)" in */Git/usr/bin/* | /usr/bin/*) fail 'PostgreSQL requires native Windows Perl, not MSYS Perl' ;; esac
   export CC=cl.exe CXX=cl.exe AR=lib.exe CCACHE_DISABLE=1
   for tool in git bun perl.exe meson ninja; do command -v "$tool" >/dev/null || fail "missing build tool: $tool"; done
@@ -270,6 +275,21 @@ build_modules() {
     cp "${matches[0]}" "$embedded_modules_dir/$stem.dll"
   done
 }
+
+# Exercise the same MSVC resolution as the full build, before fetching sources.
+if [ "${1:-}" = --check-msvc ]; then
+  configure_msvc
+  scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' EXIT
+  cd "$scratch"
+  cat > probe.c <<'C'
+#include <windows.h>
+int main(void) { return GetCurrentProcessId() == 0; }
+C
+  native cl.exe -nologo -W4 -WX probe.c
+  ./probe.exe
+  exit 0
+fi
 
 # The extension owner supplies source/Meson generation and optional SQL installation.
 source "$repo_root/src/extensions/artifacts/native/tools/build-windows-extensions.sh"

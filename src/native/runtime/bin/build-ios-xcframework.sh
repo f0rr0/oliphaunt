@@ -6,6 +6,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$script_dir/build-output.bash"
 script_path="$script_dir/build-ios-xcframework.sh"
 repo_root="$(oliphaunt_resolve_repo_root "$script_dir")"
+. "$repo_root/tools/packaging/apple/archives.sh"
 work_root="${OLIPHAUNT_IOS_XCFRAMEWORK_ROOT:-$repo_root/target/liboliphaunt-ios-xcframework}"
 out_dir="$work_root/out"
 headers_dir="$work_root/include"
@@ -67,6 +68,7 @@ desired_hash() {
     printf 'ios_runtime_resources_root=%s\n' "$ios_runtime_resources_root"
     printf 'script_sha256=%s\n' "$(shasum -a 256 "$script_path" | awk '{print $1}')"
     shasum -a 256 \
+      "$repo_root/tools/packaging/apple/archives.sh" \
       "$macos_script" \
       "$simulator_script" \
       "$device_script" \
@@ -393,11 +395,10 @@ build_xcframework() {
   prepare_framework_slice "$simulator_library" "$simulator_framework" "iPhoneSimulator" "1" "$ios_runtime_resources_root"
 
   rm -rf "$xcframework_out"
-  xcodebuild -create-xcframework \
+  oliphaunt_create_xcframework "$xcframework_out" \
     -framework "$macos_framework" \
     -framework "$device_framework" \
-    -framework "$simulator_framework" \
-    -output "$xcframework_out" >/dev/null
+    -framework "$simulator_framework" >/dev/null
 
   if [ -f "$default_simulator_static_registry" ] && [ -f "$default_device_static_registry" ]; then
     if ! cmp -s "$default_simulator_static_registry" "$default_device_static_registry"; then

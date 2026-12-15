@@ -104,11 +104,9 @@ tasks:
       cache: false
 
   build-release-assets:
-    deps:
-      - target: cargo-sources
-        cacheStrategy: hash
+    deps: ["build"]
     tags: ["release", "artifact", "in-place-finalizer-input", "ci-node-direct"]
-    command: "bash src/native/node-addon/tools/package-node-direct-runtime.sh"
+    command: "bash src/native/node-addon/tools/package-node-direct-runtime.sh target/oliphaunt-node-direct/native/oliphaunt_node.node"
     inputs:
       - "@group(code)"
       - "/Cargo.lock"

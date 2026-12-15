@@ -6,6 +6,11 @@ inputs:
     description: Whether this run may save the builder cache.
     required: true
 
+outputs:
+  recipe-sha256:
+    description: Recipe identity used to label the loaded image.
+    value: ${{ steps.recipe.outputs.sha256 }}
+
 runs:
   using: composite
   steps:
