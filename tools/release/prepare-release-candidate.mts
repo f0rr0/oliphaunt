@@ -5,14 +5,12 @@ import { GitHub, Manifest, registerChangelogNotes } from 'release-please';
 import { DefaultChangelogNotes } from 'release-please/build/src/changelog-notes/default.js';
 import { parseConventionalCommits } from 'release-please/build/src/commit.js';
 import { ManifestPlugin } from 'release-please/build/src/plugin.js';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
 import { Changelog } from 'release-please/build/src/updaters/changelog.js';
+import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
 import { GenericJson } from 'release-please/build/src/updaters/generic-json.js';
 import { ReleasePleaseManifest } from 'release-please/build/src/updaters/release-please-manifest.js';
-import { appendDependenciesSectionToChangelog } from 'release-please/build/src/plugins/workspace.js';
 import { Version } from 'release-please/build/src/version.js';
 import { defaultExtensionReleasePlan } from './default-extension-release-plan.mts';
-import { syncTomlStringPath } from './sync-release-pr.mts';
 import {
   buildBoundCompatibilityProducts,
   releaseDependencyPlan,
@@ -23,6 +21,7 @@ import {
   loadGraph,
   productCompatibilityVersion,
 } from './release-graph.mts';
+import { syncTomlStringPath } from './sync-release-pr.mts';
 
 // Supply source ownership and public host support intent. Release Please
 // owns version policy, changelog text and ecosystem updaters in both cases.
@@ -159,6 +158,11 @@ export function includeOwnedSourceCommits(
       }
 
       async run(candidates) {
+        // Loading workspace.js before Release Please initializes its manifest
+        // makes CargoWorkspace extend a partially initialized WorkspacePlugin.
+        const { appendDependenciesSectionToChangelog } = await import(
+          'release-please/build/src/plugins/workspace.js'
+        );
         let plan;
         for (;;) {
           const products = structuredClone(graph.products);
