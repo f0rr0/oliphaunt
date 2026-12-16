@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0]() (2026-12-16)
+
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+
+
+### Bug Fixes
+
+* **broker:** normalize accepted sockets to blocking mode ([#284](https://github.com/f0rr0/oliphaunt/issues/284)) ([306e2dc](https://github.com/f0rr0/oliphaunt/commit/306e2dc4a57f6165a79f0bbf30337174ba54261e))
+* **ci:** stabilize Apple artifacts and harden cross-platform builds ([#302](https://github.com/f0rr0/oliphaunt/issues/302)) ([896a629](https://github.com/f0rr0/oliphaunt/commit/896a629034fb8bff861d4657390ecea058cc8778))
+* **release:** bind publication to package contracts and consumers ([#288](https://github.com/f0rr0/oliphaunt/issues/288)) ([027ffdc](https://github.com/f0rr0/oliphaunt/commit/027ffdcca83824a7a455926d4546a6b98b09c3c2))
+* **sdk:** harden lifecycle and protocol boundaries ([#282](https://github.com/f0rr0/oliphaunt/issues/282)) ([5daf457](https://github.com/f0rr0/oliphaunt/commit/5daf457e162b9dd61c1ddbd9d5702d83759ff858))
+
+
+### Dependencies
+
+* Require liboliphaunt-native@0.3.4 for the default extension install.
+
 ## [0.8.2]() (2026-10-09)
 
 

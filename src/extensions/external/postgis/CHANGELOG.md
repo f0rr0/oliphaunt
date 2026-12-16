@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0]() (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace exact host support liboliphaunt-native@0.3.3 with liboliphaunt-native@0.3.4; liboliphaunt-wasix@0.3.2 with liboliphaunt-wasix@0.3.3
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+
+
+### Bug Fixes
+
+* **ci:** stabilize Apple artifacts and harden cross-platform builds ([#302](https://github.com/f0rr0/oliphaunt/issues/302)) ([896a629](https://github.com/f0rr0/oliphaunt/commit/896a629034fb8bff861d4657390ecea058cc8778))
+* **release:** bind publication to package contracts and consumers ([#288](https://github.com/f0rr0/oliphaunt/issues/288)) ([027ffdc](https://github.com/f0rr0/oliphaunt/commit/027ffdcca83824a7a455926d4546a6b98b09c3c2))
+* **release:** validate published consumer compatibility ([#259](https://github.com/f0rr0/oliphaunt/issues/259)) ([e918d6a](https://github.com/f0rr0/oliphaunt/commit/e918d6adf3deeafb38205ce61402e40896d2f3c1))
+* replace exact host support liboliphaunt-native@0.3.3 with liboliphaunt-native@0.3.4; liboliphaunt-wasix@0.3.2 with liboliphaunt-wasix@0.3.3
+
 ## [0.3.2]() (2026-10-09)
 
 
