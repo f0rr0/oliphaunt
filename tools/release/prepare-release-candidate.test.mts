@@ -396,6 +396,9 @@ async function generateProductCandidate(
   return { candidate, versions };
 }
 
+// Some scenarios close a real candidate twice to verify rejection of a bad
+// pin. Give the entire scenario one budget, including all child processes.
+const scenarioBudgetMs = 300_000;
 for (const scenario of [
   {
     name: 'documentation only',
@@ -503,8 +506,14 @@ for (const scenario of [
       'oliphaunt-react-native',
     ],
   },
-])
-  test(`release scenario: ${scenario.name} produces coherent versions and exact consumer scope`, async () => {
+]) {
+  const verifyScenario = async () => {
+    const deadline = performance.now() + scenarioBudgetMs;
+    const remainingMs = () => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining < 1) throw new Error(`release scenario timed out: ${scenario.name}`);
+      return remaining;
+    };
     if (!scenario.products.length) {
       const { candidate } = await generateProductCandidate([
         { sha: head, message: 'docs: clarify usage', files: scenario.files },
@@ -530,7 +539,7 @@ for (const scenario of [
         cwd: scratch,
         env,
         encoding: 'utf8',
-        timeout: 120_000,
+        timeout: remainingMs(),
         maxBuffer: 16 * 1024 * 1024,
       });
       if (result.error || result.status !== 0)
@@ -545,6 +554,7 @@ for (const scenario of [
       const changed = spawnSync('git', ['diff', '--name-only', '-z', 'HEAD'], {
         cwd: ROOT,
         encoding: 'utf8',
+        timeout: remainingMs(),
       });
       expect(changed.status).toBe(0);
       for (const file of changed.stdout.split('\0').filter(Boolean)) {
@@ -731,7 +741,13 @@ for (const scenario of [
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
-  }, 180_000);
+  };
+  test(
+    `release scenario: ${scenario.name} produces coherent versions and exact consumer scope`,
+    verifyScenario,
+    scenarioBudgetMs,
+  );
+}
 
 test('actual Rust, npm, Swift and Gradle strategy updates apply to one local candidate', async () => {
   const root = path.resolve(import.meta.dir, '../..');
