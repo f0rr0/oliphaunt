@@ -231,6 +231,7 @@ tasks:
       - /src/native/runtime/tools/native-runtime-payload.mts
       - /tools/release/platform-compatibility-policy.mts
       - /tools/release/release-artifact-targets.mts
+      - /tools/release/registry-{integrity,http-retry}.mts
       - /tools/release/prepare-release-candidate.mts
       - /tools/release/prepare-release-candidate.test.mts
       - /tools/release/close-release-candidate.sh

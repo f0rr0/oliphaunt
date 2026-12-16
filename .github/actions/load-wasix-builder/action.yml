@@ -1,0 +1,46 @@
+name: Load WASIX builder
+description: Verify the same-run archive, immutable image ID and current checkout recipe before use.
+
+inputs:
+  artifact-id:
+    description: Actions artifact produced by the builder job.
+    required: true
+  image-id:
+    description: Docker image ID verified by the builder job.
+    required: true
+  archive-sha256:
+    description: SHA-256 of the compressed docker save stream.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Require one producer artifact
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+
+    - name: Download builder by artifact ID
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/wasix-builder
+
+    - name: Verify and tag the loaded image
+      shell: bash
+      env:
+        IMAGE_ID: ${{ inputs.image-id }}
+        ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
+      run: |
+        set -euo pipefail
+        source src/wasix/postmaster/lib/common.sh
+        [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        archive="$RUNNER_TEMP/wasix-builder/wasix-builder.tar.zst"
+        printf '%s  %s\n' "$ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
+        zstd -dc "$archive" | docker load
+        rm "$archive"
+        [[ "$(fresh_wasix_builder_image_id "$IMAGE_ID")" == "$IMAGE_ID" ]]
+        docker tag "$IMAGE_ID" "$FRESH_WASIX_DOCKER_IMAGE"
+        docker tag "$IMAGE_ID" oliphaunt-wasix-wasix-build:ci

@@ -138,12 +138,20 @@ verifier. The prepare workflow generates and validates the candidate locally
 before its first push. This admission check verifies the already-closed pushed
 head before expensive matrices begin.
 
-Release Please selects changes under each configured product path. Shared code
-that changes published bytes must therefore live in, or be represented by, the
-product that owns those bytes. Pure workflow, validation, registry transport,
-test, and documentation changes do not bump products. If another unreleased
-product change is already present, Release Please may still prepare that
-product's release. A manually constructed `chore(release):` commit without an
+Release Please considers both product paths and shared shipped inputs.
+Preparation cuts off both sets at the product's published SHA using the full
+ordered history. A tag on a commit outside the product directory still counts.
+If the release history for an existing version is incomplete, preparation stops.
+
+For a standalone Node product whose entire distribution is one npm archive
+with no compatibility pins, preparation runs its Moon package task at the
+current version before calculating workspace bumps. An exact match with the
+published npm SHA-512 suppresses an otherwise redundant bump. Registry or
+build failures stop preparation. New products, explicit release versions,
+breaking intent and products with additional distribution surfaces retain the
+usual version policy. This comparison does not produce publication evidence.
+
+A manually constructed `chore(release):` commit without an
 actual manifest/version/changelog transition is rejected by the structured
 release-commit verifier.
 

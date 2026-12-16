@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
 import {
-  lstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   statSync,
@@ -11,10 +11,10 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-
-import { createCratesIoReadGate } from './registry-http-retry.mts';
 import { loadPublicationLock } from './publication-lock.mts';
-import { ROOT, compareText } from './release-graph.mts';
+import { createCratesIoReadGate } from './registry-http-retry.mts';
+import { compareText, ROOT } from './release-graph.mts';
+
 const CRATES_IO_API = process.env.CRATES_IO_API || 'https://crates.io/api/v1';
 const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 const MAVEN_CENTRAL_BASE = process.env.MAVEN_CENTRAL_BASE || 'https://repo1.maven.org/maven2';
@@ -392,6 +392,25 @@ async function cargoReceipt(carrier, fetchImpl, cratesIoReadGate) {
   return receipt;
 }
 
+function npmVersionUrl(name, version) {
+  return `${canonicalNpmRegistry()}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+}
+
+export async function matchesPublishedNpmPackage(name, version, archive, fetchImpl = fetch) {
+  const metadata = await requestJson(npmVersionUrl(name, version), fetchImpl);
+  const integrity = metadata?.dist?.integrity;
+  if (
+    metadata?.name !== name ||
+    metadata?.version !== version ||
+    typeof integrity !== 'string' ||
+    !integrity.startsWith('sha512-')
+  ) {
+    throw error(`unverified published npm identity for ${name}@${version}`);
+  }
+  assertCanonicalSha512Base64(integrity.slice(7), `${name}@${version} integrity`);
+  return integrity === `sha512-${hashFile(archive, 'sha512', 'base64')}`;
+}
+
 function expectedNpmReceipt(carrier) {
   if (carrier.artifacts.length !== 1) {
     throw error(
@@ -400,7 +419,7 @@ function expectedNpmReceipt(carrier) {
   }
   const file = requireLockedFile(carrier.artifacts[0], '.tgz', carrier);
   const digest = hashFile(file, 'sha512', 'base64');
-  const url = `${canonicalNpmRegistry()}/${encodeURIComponent(carrier.name)}/${encodeURIComponent(carrier.version)}`;
+  const url = npmVersionUrl(carrier.name, carrier.version);
   return {
     id: carrier.id,
     product: carrier.product,

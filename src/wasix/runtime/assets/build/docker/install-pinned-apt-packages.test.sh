@@ -29,14 +29,17 @@ call="$(( $(cat "$call_file" 2>/dev/null || echo 0) + 1 ))"
 printf '%s\n' "$call" >"$call_file"
 
 operation=""
+plan=false
 error_mode=false
 for argument in "$@"; do
   case "$argument" in
     update | install) operation="$argument" ;;
+    --print-uris) plan=true ;;
     APT::Update::Error-Mode=any) error_mode=true ;;
   esac
 done
 [ -n "$operation" ] || exit 2
+if [ "$plan" = true ]; then operation=plan; fi
 printf 'call=%s operation=%s error_mode=%s args=%s\n' \
   "$call" "$operation" "$error_mode" "$*" >>"${OLIPHAUNT_FAKE_APT_LOG:?}"
 
@@ -57,6 +60,20 @@ if [ "$operation" = update ]; then
   exit 0
 fi
 
+if [ "$operation" = plan ]; then
+  [[ " $* " == *" Acquire::ForceHash=SHA256 "* ]] || exit 2
+  url=https://snapshot.ubuntu.com/ubuntu/20260715T000000Z/pool/main
+  hash="SHA256:$(printf archive | sha256sum | cut -d' ' -f1)"
+  case "$OLIPHAUNT_FAKE_APT_MODE" in
+    wrong-hash) hash=MD5Sum:abcd ;;
+    wrong-origin) url=https://example.invalid/pool/main ;;
+  esac
+  for file in libfoo_0%3a1.0+really~1_amd64.deb ca-certificates_1_all.deb; do
+    printf "'%s/%s' %s 7 %s\n" "$url" "$file" "$file" "$hash"
+  done
+  exit 0
+fi
+[[ " $* " == *" --no-download "* ]] || exit 2
 install="$(( $(cat "$install_file" 2>/dev/null || echo 0) + 1 ))"
 printf '%s\n' "$install" >"$install_file"
 if [ "${OLIPHAUNT_FAKE_APT_MODE:-success}" = transient-install ]; then
@@ -64,6 +81,28 @@ if [ "${OLIPHAUNT_FAKE_APT_MODE:-success}" = transient-install ]; then
 fi
 APT
 chmod 0755 "$fake_bin/apt-get"
+
+cat >"$fake_bin/apt-helper" <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ " $* " == *" Acquire::https::CaInfo=$OLIPHAUNT_CA_BUNDLE "* ]]
+while [ "$1" != download-file ]; do shift; done
+shift
+[[ "$#" == 3 && "$1" == */"${2##*/}" && "$3" == SHA256:* ]]
+echo "${2##*/}" >>"$OLIPHAUNT_FAKE_APT_STATE/downloads"
+case "$OLIPHAUNT_FAKE_APT_MODE" in
+  partial)
+    if [[ "$2" == */ca-certificates* && "$(cat "$OLIPHAUNT_FAKE_APT_STATE/updates")" == 1 ]]; then
+      printf altered >"$2"
+      exit 100
+    fi
+    printf archive >"$2" ;;
+  corrupt) printf altered >"$2" ;;
+  offline) exit 100 ;;
+  *) printf archive >"$2" ;;
+esac
+HELPER
+chmod 0755 "$fake_bin/apt-helper"
 
 cat >"$fake_bin/sleep" <<'SLEEP'
 #!/usr/bin/env bash
@@ -92,6 +131,7 @@ run_case() {
 	fi
 	PATH="$fake_bin:$PATH" \
 		OLIPHAUNT_APT_GET="$fake_bin/apt-get" \
+		OLIPHAUNT_APT_HELPER="$fake_bin/apt-helper" \
 		OLIPHAUNT_APT_SOURCES_FILE="$case_root/ubuntu.sources" \
 		OLIPHAUNT_APT_LISTS_DIR="$case_root/lists" \
 		OLIPHAUNT_CA_BUNDLE="$case_root/certs/ca-certificates.crt" \
@@ -158,6 +198,20 @@ install_log="$work_root/transient-install/apt.log"
 [ "$(grep -c 'operation=install' "$install_log")" -eq 2 ] || fail "install failure did not retry the complete transaction"
 [ "$(grep -c '^sleep=' "$install_log")" -eq 1 ] || fail "install failure used an unexpected retry delay"
 
+run_case partial partial
+downloads="$work_root/partial/state/downloads"
+[ "$(grep -c '^libfoo' "$downloads")" -eq 1 ] || fail "retried an already verified package"
+[ "$(grep -c '^ca-certificates' "$downloads")" -eq 2 ] || fail "corrupt partial package was reused"
+[ "$(cat "$work_root/partial/state/installs")" -eq 1 ] || fail "partial download reached installation"
+
+expect_failure wrong-hash wrong-hash "SHA256"
+expect_failure wrong-origin wrong-origin "unexpected APT download origin"
+expect_failure corrupt corrupt "transaction failed"
+expect_failure offline offline "transaction failed"
+for invalid in wrong-hash wrong-origin corrupt offline; do
+	[ ! -e "$work_root/$invalid/state/installs" ] || fail "$invalid reached offline install"
+done
+
 expect_failure permanent-update permanent-update "builder package transaction failed after 3 attempts"
 permanent_log="$work_root/permanent-update/apt.log"
 [ "$(grep -c 'operation=update' "$permanent_log")" -eq 3 ] || fail "permanent update failure was not bounded"
@@ -186,6 +240,7 @@ fi
 set +e
 invalid_output="$(
 	OLIPHAUNT_APT_GET="$fake_bin/apt-get" \
+		OLIPHAUNT_APT_HELPER="$fake_bin/apt-helper" \
 		"$installer" --snapshot latest -- bash 2>&1
 )"
 invalid_status=$?

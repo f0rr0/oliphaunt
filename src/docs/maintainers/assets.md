@@ -178,12 +178,19 @@ reach `snapshot.ubuntu.com`. The APT helper writes one isolated deb822 source
 containing only `noble`, `noble-updates`, and `noble-security` with the `main`
 and `universe` components. Every update and install explicitly binds that
 source, disabled source-parts discovery (`Dir::Etc::sourceparts=-`), a reset
-list directory, and the verified CA bundle. A transient failure retries the
-complete update/install transaction within one 15-minute default deadline,
-including APT retries and outer retry waits (see
-[acquisition deadlines](testing.md#acquisition-deadlines)); it never falls back to
-a live mirror or disables TLS verification. `ca-certificates` is installed in
-the same pinned transaction as the builder packages.
+list directory, and the verified CA bundle. APT resolves the full package
+set and its SHA-256 digests from those signed indices. Six libapt workers fetch
+the archives from the same snapshot. The installer checks every digest and
+installs offline, including `ca-certificates`. Retries share one 30-minute
+[deadline](testing.md#acquisition-deadlines) and never select a live package
+index or disable TLS verification.
+
+CI builds the image once when the portable runtime or postmaster is selected.
+The producer runs the compiler probe, exports the image by ID and passes the
+artifact ID, image ID and compressed archive digest to the selected jobs.
+Each consumer verifies the archive before loading it, then checks the image ID
+and the recipe label against its own checkout before assigning local tags.
+A missing or mismatched artifact fails the job.
 
 The committed `isrg-root-x1.pem` is SHA-256 pinned in the Dockerfile and expires
 on 2035-06-04. Rotate it before its certificate expires, or sooner if the
