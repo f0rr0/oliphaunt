@@ -61,10 +61,5 @@ for directory in "$state"/trees/*; do
     git -C "$repo" show "$commit:release-please-config.json" > "$directory/blobs/release-please-config.json"
   fi
 done
-bash "$owner/../dev/bun.sh" "$reader" files
-for directory in "$state"/trees/*; do
-  commit="${directory##*/}"
-  bash "$owner/../dev/bun.sh" "$owner/release-history.mts" blobs \
-    "$repo" "$commit" "$directory/selected" "$directory/blobs"
-done
+bash "$owner/../dev/bun.sh" "$reader" files "$repo"
 "$@"
