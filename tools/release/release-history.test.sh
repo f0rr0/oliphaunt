@@ -40,3 +40,20 @@ bun tools/release/release-history.test.mts prepare "$repo"
 bash tools/release/with-product-history.sh "$repo" HEAD '' "$repo/graph.json" \
   bun tools/release/release-history.test.mts assert "$repo"
 echo 'Release history: actual directory swap preserves tagged component versions and pins'
+
+# Git's batch format is byte-counted, including NUL, non-UTF8 and empty blobs.
+printf 'a\0b\n\377' > "$repo/blue/binary file"
+: > "$repo/blue/empty"
+git -C "$repo" add blue
+git -C "$repo" commit -qm 'fixture with binary and empty blobs'
+printf '%s\0' 'blue/binary file' blue/empty red/VERSION > "$repo/paths"
+bun tools/release/release-history.mts blobs "$repo" HEAD "$repo/paths" "$repo/snapshot"
+for file in 'blue/binary file' blue/empty red/VERSION; do
+  cmp "$repo/$file" "$repo/snapshot/$file"
+done
+printf '%s\0' blue/missing >> "$repo/paths"
+if bun tools/release/release-history.mts blobs "$repo" HEAD "$repo/paths" "$repo/snapshot" 2>"$repo/error"; then
+  echo 'a missing required blob passed release history verification' >&2
+  exit 1
+fi
+grep -q 'missing historical blob HEAD:blue/missing' "$repo/error"

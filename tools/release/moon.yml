@@ -243,6 +243,7 @@ tasks:
       - /tools/release/verify-release-commit.mts
       - /tools/release/release-please-state.sh
       - /tools/release/with-{product,release}-history.sh
+      - /tools/release/release-history.mts
       - /tools/release/release-dependency-plan.mts
       - /tools/release/frozen-consumer.mts
       - /tools/release/frozen-extension-consumer.mts
