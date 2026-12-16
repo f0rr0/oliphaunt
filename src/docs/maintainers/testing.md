@@ -150,7 +150,7 @@ allows its final attempt to run past the retry timer.
 | --- | --- | --- |
 | Source scope / individual source pin | 30 / 15 min | Git fetch and archive endpoint: 5 min |
 | PostgreSQL source archive, both origins | 3 min | 90 sec per origin |
-| WASIX builder APT update + install + retries | 30 min | Update 5 min, resolution 1 min, downloads 9 min, offline install 3 min |
+| WASIX builder APT update + install + retries | 30 min | Update 5 min, resolution 1 min, downloads 9 min, offline install uses remaining time |
 | WASIX compiler asset set | 30 min | 15 min per asset |
 | Android SDK setup / emulator packages (separate operations) | 30 min each | Command-line-tools origin: 4 min; SDK packages: remaining budget |
 | Moon + Proto + plugins | 15 min | 5 min per asset or registry request |

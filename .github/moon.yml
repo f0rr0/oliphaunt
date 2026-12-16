@@ -43,6 +43,7 @@ tasks:
     command: "bash .github/actions/setup-wasix-builder/smoke.sh"
     inputs:
       - "actions/setup-wasix-builder/**/*"
+      - "actions/load-wasix-builder/**/*"
       - "/src/wasix/postmaster/lib/common.sh"
       - "/src/wasix/runtime/assets/build/docker/**/*"
       - "/tools/dev/acquisition.sh"

@@ -185,7 +185,10 @@ installs offline, including `ca-certificates`. Retries share one 30-minute
 [deadline](testing.md#acquisition-deadlines) and never select a live package
 index or disable TLS verification.
 
-CI builds the image once when the portable runtime or postmaster is selected.
+CI builds one image for the portable runtime, postmaster and any selected
+Moon task that requires it. When checks or tests need the image, CI builds it
+before those tasks and reuses it for production. Otherwise the build starts
+after checks and tests pass.
 The producer runs the compiler probe, exports the image by ID and passes the
 artifact ID, image ID and compressed archive digest to the selected jobs.
 Each consumer verifies the archive before loading it, then checks the image ID

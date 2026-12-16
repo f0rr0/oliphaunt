@@ -7,6 +7,15 @@ inputs:
     required: true
 
 outputs:
+  artifact-id:
+    description: Actions artifact ID for this verified builder.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  image-id:
+    description: Docker image ID exported after the compiler probe.
+    value: ${{ steps.export.outputs.image-id }}
+  archive-sha256:
+    description: SHA-256 of the compressed image archive.
+    value: ${{ steps.export.outputs.archive-sha256 }}
   recipe-sha256:
     description: Recipe identity used to label the loaded image.
     value: ${{ steps.recipe.outputs.sha256 }}
@@ -37,3 +46,25 @@ runs:
         load: true
         cache-from: type=gha,scope=wasix-builder
         cache-to: ${{ inputs.cache-save-if == 'true' && 'type=gha,mode=max,scope=wasix-builder,ignore-error=true' || '' }}
+
+    - name: Compile a probe and export the verified image
+      id: export
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash .github/actions/setup-wasix-builder/smoke.sh
+        source src/wasix/postmaster/lib/common.sh
+        image="$(fresh_wasix_builder_image_id "$FRESH_WASIX_DOCKER_IMAGE")"
+        archive="$RUNNER_TEMP/wasix-builder.tar.zst"
+        docker save "$image" | zstd -T2 -1 -o "$archive"
+        echo "image-id=$image" >> "$GITHUB_OUTPUT"
+        echo "archive-sha256=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+    - name: Share the builder with this run
+      id: upload
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: wasix-builder-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/wasix-builder.tar.zst
+        if-no-files-found: error
+        compression-level: 0

@@ -57,7 +57,6 @@ cat > "$fixture/tools/dev/bun.sh" <<'SH'
 #!/usr/bin/env bash
 case "$1:${2:-}" in
   tools/release/verify-release-commit.mts:--derive-products) echo '["oliphaunt-wasix-ts"]' ;;
-  tools/release/verify-release-commit.mts:--products-json) exit 0 ;;
   tools/release/consumer-compatibility.mts:*)
     [[ "$2" == '["oliphaunt-wasix-ts"]' ]] || exit 8
     printf '%s\n' "$2" > "$CI_TEST_CONSUMER_CALL"

@@ -273,11 +273,41 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'release-please--branches--main' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: bash tools/release/sync-release-pr.sh --check-generated-release
 
+  # Only move the image build ahead of the checks when a selected Moon
+  # task actually needs it. A normal release can run checks immediately.
+  wasix-check-builder:
+    name: Checks / WASIX builder image
+    needs: [affected]
+    if: ${{ contains(fromJson(needs.affected.outputs.check_matrix).include.*.requires_wasix_builder, true) || contains(fromJson(needs.affected.outputs.test_matrix).include.*.requires_wasix_builder, true) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    outputs:
+      artifact-id: ${{ steps.builder.outputs.artifact-id }}
+      image-id: ${{ steps.builder.outputs.image-id }}
+      archive-sha256: ${{ steps.builder.outputs.archive-sha256 }}
+      recipe-sha256: ${{ steps.builder.outputs.recipe-sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Build WASIX toolchain once
+        id: builder
+        uses: ./.github/actions/setup-wasix-builder
+        with:
+          cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
+
   check-targets:
     name: Checks / ${{ matrix.label }}
     needs:
       - affected
-    if: ${{ needs.affected.outputs.check_count != '0' }}
+      - wasix-check-builder
+    if: ${{ !cancelled() && needs.affected.result == 'success' && (needs.wasix-check-builder.result == 'skipped' || needs.wasix-check-builder.result == 'success') && needs.affected.outputs.check_count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.affected.outputs.check_matrix) }}
@@ -311,11 +341,13 @@ jobs:
         if: ${{ matrix.requires_msvc }}
         uses: ./.github/actions/setup-msvc
 
-      - name: Set up WASIX builder
+      - name: Load the verified WASIX builder
         if: ${{ matrix.requires_wasix_builder }}
-        uses: ./.github/actions/setup-wasix-builder
+        uses: ./.github/actions/load-wasix-builder
         with:
-          cache-save-if: "false"
+          artifact-id: ${{ needs.wasix-check-builder.outputs.artifact-id }}
+          image-id: ${{ needs.wasix-check-builder.outputs.image-id }}
+          archive-sha256: ${{ needs.wasix-check-builder.outputs.archive-sha256 }}
 
       - name: Set up Swift
         if: ${{ matrix.requires_swift && !matrix.requires_apple }}
@@ -440,7 +472,8 @@ jobs:
     name: Tests / ${{ matrix.label }}
     needs:
       - affected
-    if: ${{ needs.affected.outputs.test_count != '0' }}
+      - wasix-check-builder
+    if: ${{ !cancelled() && needs.affected.result == 'success' && (needs.wasix-check-builder.result == 'skipped' || needs.wasix-check-builder.result == 'success') && needs.affected.outputs.test_count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.affected.outputs.test_matrix) }}
@@ -471,11 +504,13 @@ jobs:
         if: ${{ matrix.requires_msvc }}
         uses: ./.github/actions/setup-msvc
 
-      - name: Set up WASIX builder
+      - name: Load the verified WASIX builder
         if: ${{ matrix.requires_wasix_builder }}
-        uses: ./.github/actions/setup-wasix-builder
+        uses: ./.github/actions/load-wasix-builder
         with:
-          cache-save-if: "false"
+          artifact-id: ${{ needs.wasix-check-builder.outputs.artifact-id }}
+          image-id: ${{ needs.wasix-check-builder.outputs.image-id }}
+          archive-sha256: ${{ needs.wasix-check-builder.outputs.archive-sha256 }}
 
       - name: Set up Swift
         if: ${{ matrix.requires_swift && !matrix.requires_apple }}
@@ -2102,51 +2137,44 @@ jobs:
 
   wasix-builder:
     name: Builds / WASIX builder image
-    needs: [affected, checks, tests]
-    if: ${{ !cancelled() && needs.affected.result == 'success' && needs.checks.result == 'success' && needs.tests.result == 'success' && (contains(fromJson(needs.affected.outputs.jobs), 'liboliphaunt-wasix-runtime') || contains(fromJson(needs.affected.outputs.jobs), 'wasix-postmaster')) }}
+    needs: [affected, checks, tests, wasix-check-builder]
+    if: ${{ !cancelled() && needs.affected.result == 'success' && needs.checks.result == 'success' && needs.tests.result == 'success' && (needs.wasix-check-builder.result == 'skipped' || needs.wasix-check-builder.result == 'success') && (contains(fromJson(needs.affected.outputs.jobs), 'liboliphaunt-wasix-runtime') || contains(fromJson(needs.affected.outputs.jobs), 'wasix-postmaster')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      image-id: ${{ steps.export.outputs.image-id }}
-      archive-sha256: ${{ steps.export.outputs.archive-sha256 }}
-      recipe-sha256: ${{ steps.builder.outputs.recipe-sha256 }}
+      artifact-id: ${{ needs.wasix-check-builder.outputs.artifact-id || steps.builder.outputs.artifact-id }}
+      image-id: ${{ needs.wasix-check-builder.outputs.image-id || steps.builder.outputs.image-id }}
+      archive-sha256: ${{ needs.wasix-check-builder.outputs.archive-sha256 || steps.builder.outputs.archive-sha256 }}
+      recipe-sha256: ${{ needs.wasix-check-builder.outputs.recipe-sha256 || steps.builder.outputs.recipe-sha256 }}
     steps:
       - name: Checkout repository
+        if: ${{ needs.wasix-check-builder.result == 'skipped' }}
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up Bun
+        if: ${{ needs.wasix-check-builder.result == 'skipped' }}
         uses: ./.github/actions/setup-bun
 
       - name: Build WASIX toolchain once
         id: builder
+        if: ${{ needs.wasix-check-builder.result == 'skipped' }}
         uses: ./.github/actions/setup-wasix-builder
         with:
           cache-save-if: ${{ env.HEAVY_CACHE_SAVE_IF }}
 
-      - name: Compile a probe and export the verified image
-        id: export
+      - name: Require the image tested by the selected Moon tasks
+        if: ${{ needs.wasix-check-builder.result == 'success' }}
+        env:
+          ARTIFACT_ID: ${{ needs.wasix-check-builder.outputs.artifact-id }}
+          IMAGE_ID: ${{ needs.wasix-check-builder.outputs.image-id }}
+          ARCHIVE_SHA256: ${{ needs.wasix-check-builder.outputs.archive-sha256 }}
+          RECIPE_SHA256: ${{ needs.wasix-check-builder.outputs.recipe-sha256 }}
         run: |
-          set -euo pipefail
-          bash .github/actions/setup-wasix-builder/smoke.sh
-          source src/wasix/postmaster/lib/common.sh
-          image="$(fresh_wasix_builder_image_id)"
-          archive="$RUNNER_TEMP/wasix-builder.tar.zst"
-          docker save "$image" | zstd -T2 -1 -o "$archive"
-          echo "image-id=$image" >> "$GITHUB_OUTPUT"
-          echo "archive-sha256=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Share the builder with this run
-        id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: wasix-builder-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/wasix-builder.tar.zst
-          if-no-files-found: error
-          compression-level: 0
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$RECIPE_SHA256" =~ ^[0-9a-f]{64}$ ]]
 
   liboliphaunt-wasix-runtime:
     name: Builds / WASIX Portable Runtime

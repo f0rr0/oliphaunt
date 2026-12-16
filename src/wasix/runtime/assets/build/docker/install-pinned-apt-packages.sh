@@ -178,7 +178,9 @@ apt_install() {
 	if [ -s "$work/checksums" ]; then
 		sha256sum --check --strict "$work/checksums" >/dev/null || return $?
 	fi
-	apt_packages 180 -o Dir::Cache::archives="$work/archives" --no-download \
+	# Once dpkg is unpacking, a short network timeout can leave the image
+	# half configured. Let the offline phase use the remaining shared budget.
+	apt_packages "$oliphaunt_acquisition_seconds" -o Dir::Cache::archives="$work/archives" --no-download \
 		install -y --no-install-recommends "$@"
 }
 
