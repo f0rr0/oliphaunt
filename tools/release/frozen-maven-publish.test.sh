@@ -3,10 +3,19 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bash tools/dev/bun.sh test ./tools/release/frozen-maven-publish.test.mts
 scratch="$(mktemp -d "$PWD/target/frozen-maven-signing.XXXXXX")"
-signing_home="$scratch/gpg"
-cleanup() { gpgconf --homedir "$signing_home" --kill all >/dev/null 2>&1 || true; rm -rf "$scratch"; }
+# GPG appends its agent socket names to the home. A deep checkout can
+# exceed macOS's AF_UNIX path limit even with a short fixture name.
+signing_home=''
+cleanup() {
+  if [[ -n "$signing_home" ]]; then
+    gpgconf --homedir "$signing_home" --kill all >/dev/null 2>&1 || true
+    rm -rf "$signing_home"
+  fi
+  rm -rf "$scratch"
+}
 trap cleanup EXIT
-mkdir -m 700 "$signing_home"
+signing_home="$(mktemp -d /tmp/oliphaunt-gpg.XXXXXX)"
+export RUNNER_TEMP="$signing_home"
 bun tools/release/frozen-maven-publish.test.mts prepare-signing "$scratch"
 printf '%s\n' 'fixture password' | gpg --batch --homedir "$signing_home" --pinentry-mode loopback --passphrase-fd 0 --quick-generate-key 'Maven bundle <fixture@example.invalid>' ed25519 sign 0
 fingerprint="$(gpg --batch --homedir "$signing_home" --with-colons --list-keys | awk -F: '$1=="fpr" {print $10;exit}')"

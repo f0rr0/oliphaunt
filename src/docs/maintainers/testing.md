@@ -150,7 +150,7 @@ allows its final attempt to run past the retry timer.
 | --- | --- | --- |
 | Source scope / individual source pin | 30 / 15 min | Git fetch and archive endpoint: 5 min |
 | PostgreSQL source archive, both origins | 3 min | 90 sec per origin |
-| WASIX builder APT update + install + retries | 15 min | Update: 5 min; install: remaining budget |
+| WASIX builder APT update + install + retries | 30 min | Update 5 min, resolution 1 min, downloads 9 min, offline install uses remaining time |
 | WASIX compiler asset set | 30 min | 15 min per asset |
 | Android SDK setup / emulator packages (separate operations) | 30 min each | Command-line-tools origin: 4 min; SDK packages: remaining budget |
 | Moon + Proto + plugins | 15 min | 5 min per asset or registry request |
@@ -161,10 +161,10 @@ allows its final attempt to run past the retry timer.
 
 `OLIPHAUNT_ACQUISITION_TIMEOUT_SECONDS` overrides an operation's total (integer
 1–7200); it never raises an endpoint cap or replenishes an enclosing operation.
-Defaults allow cold installation while bounding repeated failures. The APT
-budget is deliberately above observed normal cold transactions (roughly a
-minute), below the observed 40-minute failure tail. Tune with hosted timings,
-not another retry layer. Separate scripts/actions have separate transactions;
+Both WASIX builder jobs exhausted the previous 15-minute limit in the
+first install attempt on PR #305. Partitioning the work leaves time to
+retry a failed transaction without resetting the overall deadline.
+Separate scripts/actions have separate transactions;
 this is not a workflow-wide download allowance.
 
 Shell and curl suffice for bootstrap downloads. Git, APT and SDK-manager

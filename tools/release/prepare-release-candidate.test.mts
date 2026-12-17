@@ -317,11 +317,35 @@ test('shared source qualification respects each owner release boundary and ignor
   ).toEqual([`${native}/VERSION`]);
 });
 
+test('a tag on an unrelated path still cuts off direct and shared release history', async () => {
+  const commits = [
+    { sha: head, message: 'fix: new native change', files: [`${native}/src/current.c`] },
+    { sha: second, message: 'chore: publish native', files: ['tools/release/control.mts'] },
+    {
+      sha: 'd'.repeat(40),
+      message: 'feat!: already shipped',
+      files: [`${native}/src/past.c`, shared],
+    },
+    { sha: first, message: 'chore: publish WASIX', files: [`${wasix}/VERSION`] },
+  ];
+  const [pr] = await generate(commits, { [native]: second, [wasix]: first });
+  expect(pr.body.toString()).toContain('already shipped');
+  const nativeNotes = pr.updates
+    .find((u) => u.path === `${native}/CHANGELOG.md`)
+    .updater.updateContent('# Changelog');
+  expect(nativeNotes).toContain('new native change');
+  expect(nativeNotes).not.toContain('already shipped');
+  expect(nativeNotes).toContain('compare/liboliphaunt-native-v0.2.0...liboliphaunt-native-v0.2.1');
+  await expect(generate(commits.slice(0, 1))).rejects.toThrow('Missing release boundary');
+});
+
 async function generateProductCandidate(
   commits,
   readCompatibility = (product, source) => productCompatibilityVersion(product, source),
   configure = () => {},
-  { root = ROOT, baseline = first } = {},
+  // Synthetic history has no corresponding public registry. Simulate a changed
+  // package unless the scenario supplies its own comparison.
+  { root = ROOT, baseline = first, matchesPublished = async () => false } = {},
 ) {
   const config = JSON.parse(readFileSync(path.join(root, 'release-please-config.json'), 'utf8'));
   const versions = JSON.parse(
@@ -364,7 +388,7 @@ async function generateProductCandidate(
   };
   const manifest = await Manifest.fromManifest(github, 'main');
   useSourceDate('2026-09-11');
-  includeOwnedSourceCommits(manifest, github, graph, readCompatibility);
+  includeOwnedSourceCommits(manifest, github, graph, readCompatibility, matchesPublished);
   configure(manifest, github);
   const candidates = await manifest.buildPullRequests();
   expect(candidates.length).toBeLessThanOrEqual(1);
@@ -372,6 +396,9 @@ async function generateProductCandidate(
   return { candidate, versions };
 }
 
+// Some scenarios close a real candidate twice to verify rejection of a bad
+// pin. Give the entire scenario one budget, including all child processes.
+const scenarioBudgetMs = 300_000;
 for (const scenario of [
   {
     name: 'documentation only',
@@ -479,8 +506,14 @@ for (const scenario of [
       'oliphaunt-react-native',
     ],
   },
-])
-  test(`release scenario: ${scenario.name} produces coherent versions and exact consumer scope`, async () => {
+]) {
+  const verifyScenario = async () => {
+    const deadline = performance.now() + scenarioBudgetMs;
+    const remainingMs = () => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining < 1) throw new Error(`release scenario timed out: ${scenario.name}`);
+      return remaining;
+    };
     if (!scenario.products.length) {
       const { candidate } = await generateProductCandidate([
         { sha: head, message: 'docs: clarify usage', files: scenario.files },
@@ -506,7 +539,7 @@ for (const scenario of [
         cwd: scratch,
         env,
         encoding: 'utf8',
-        timeout: 120_000,
+        timeout: remainingMs(),
         maxBuffer: 16 * 1024 * 1024,
       });
       if (result.error || result.status !== 0)
@@ -521,6 +554,7 @@ for (const scenario of [
       const changed = spawnSync('git', ['diff', '--name-only', '-z', 'HEAD'], {
         cwd: ROOT,
         encoding: 'utf8',
+        timeout: remainingMs(),
       });
       expect(changed.status).toBe(0);
       for (const file of changed.stdout.split('\0').filter(Boolean)) {
@@ -707,7 +741,13 @@ for (const scenario of [
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
-  }, 180_000);
+  };
+  test(
+    `release scenario: ${scenario.name} produces coherent versions and exact consumer scope`,
+    verifyScenario,
+    scenarioBudgetMs,
+  );
+}
 
 test('actual Rust, npm, Swift and Gradle strategy updates apply to one local candidate', async () => {
   const root = path.resolve(import.meta.dir, '../..');
@@ -824,7 +864,7 @@ test('removing published exact host support supplies breaking intent before nati
   const changelog = candidate.updates
     .find(({ path: file }) => file === vector.changelog_path)
     .updater.updateContent('# Changelog\n');
-  expect(changelog).toContain('replace exact host support');
+  expect(changelog.match(/replace exact host support/gu)).toHaveLength(1);
   expect(changelog).toContain('repair vector packaging');
   expect(
     reads.some(({ product, ref }) => product === 'oliphaunt-extension-vector' && ref !== null),
@@ -878,6 +918,39 @@ test('workspace-created candidates receive public support intent through native 
   const [major, minor] = vector.version.split('.').map(Number);
   expect(bump.toString()).toBe(`${major}.${minor + 1}.0`);
 });
+
+test('registry equality suppresses only unchanged package intent before workspace propagation', async () => {
+  const query = graph.products['oliphaunt-query-ts'];
+  const commit = {
+    sha: head,
+    message: 'fix: exercise the protocol',
+    files: [`${query.path}/new-fixture.mts`],
+  };
+  const run = (matchesPublished, change = commit) =>
+    generateProductCandidate([change], undefined, undefined, { matchesPublished });
+  const identical = await run(async (product, name) => {
+    expect(product.id).toBe(query.id);
+    expect(name).toBe('@oliphaunt/ts-query');
+    return true;
+  });
+  expect(identical.candidate).toBeUndefined();
+  const changed = await run(async () => false);
+  expect(changed.candidate.body.toString()).toContain('exercise the protocol');
+  const unavailable = async () => {
+    throw new Error('registry unavailable');
+  };
+  await expect(run(unavailable)).rejects.toThrow('registry unavailable');
+  const breaking = await run(unavailable, {
+    ...commit,
+    message: 'fix!: withdraw old protocol support',
+  });
+  expect(breaking.candidate.body.toString()).toContain('withdraw old protocol support');
+  const mixed = await run(unavailable, {
+    ...commit,
+    files: [`${graph.products['oliphaunt-js'].path}/src/query.ts`],
+  });
+  expect(mixed.candidate.body.toString()).toContain('exercise the protocol');
+}, 60_000);
 
 test('docs changes do not read compatibility or create candidates', async () => {
   const { candidate } = await generateProductCandidate(

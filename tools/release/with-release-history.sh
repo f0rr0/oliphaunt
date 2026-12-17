@@ -44,9 +44,7 @@ done < "$state/support-tags"
 bash "$owner/../dev/bun.sh" "$owner/verify-release-commit.mts" --snapshot-paths
 for directory in "$state"/*/; do
   commit="$(basename "$directory")"
-  while IFS= read -r -d '' file; do
-    mkdir -p "$directory/blobs/$(dirname "$file")"
-    git -C "$repo" show "$commit:$file" > "$directory/blobs/$file"
-  done < "$directory/paths"
+  bash "$owner/../dev/bun.sh" "$owner/release-history.mts" blobs \
+    "$repo" "$commit" "$directory/paths" "$directory/blobs"
 done
 "$@"

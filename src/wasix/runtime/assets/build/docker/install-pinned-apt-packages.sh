@@ -81,7 +81,16 @@ for required_path in "$sources_file" "$lists_dir" "$ca_bundle"; do
 done
 [ "$lists_dir" != "/" ] || fail "refusing to use / as the APT lists directory"
 command -v "$apt_get" >/dev/null 2>&1 || fail "missing APT command: $apt_get"
-oliphaunt_acquisition_start 'WASIX builder APT update/install' 900
+apt_helper="${OLIPHAUNT_APT_HELPER:-/usr/lib/apt/apt-helper}"
+command -v "$apt_helper" >/dev/null 2>&1 || fail "missing APT helper: $apt_helper"
+oliphaunt_acquisition_start 'WASIX builder APT update/install' 1800
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/archives/partial" "$work/empty/partial"
+if [ "$(id -u)" = 0 ] && id _apt >/dev/null 2>&1; then
+	chmod 0711 "$work"
+	chown _apt "$work/archives"
+fi
 
 mkdir -p "$(dirname "$sources_file")"
 cat >"$sources_file" <<SOURCES
@@ -112,16 +121,66 @@ apt_update() {
 		update
 }
 
-apt_install() {
-	oliphaunt_acquisition_run 900 "$apt_get" \
+# Ask APT for the complete transaction from authenticated indices. Its default
+# single-host queue serializes every snapshot round trip. Download the same
+# archives concurrently with libapt, then install offline from a private cache.
+apt_packages() {
+	cap="$1"
+	shift
+	oliphaunt_acquisition_run "$cap" "$apt_get" \
 		-o Dir::Etc::sourcelist="$sources_file" \
 		-o Dir::Etc::sourceparts=- \
 		-o Dir::State::lists="$lists_dir" \
 		-o Acquire::https::CaInfo="$ca_bundle" \
 		-o Acquire::Languages=none \
-		-o Acquire::Retries=4 \
-		-o Acquire::http::Timeout=30 \
-		-o Acquire::https::Timeout=30 \
+		"$@"
+}
+
+apt_install() {
+	# Always plan against an empty cache so even a same-size cached file
+	# has to match the current transaction's authenticated SHA-256.
+	apt_packages 60 -o Dir::Cache::archives="$work/empty" \
+		-o Acquire::ForceHash=SHA256 --print-uris install -y --no-install-recommends "$@" \
+		>"$work/plan" || return $?
+	: >"$work/checksums"
+	while read -r uri file _size hash extra; do
+		case "$uri" in
+		"'"https://snapshot.ubuntu.com/ubuntu/"$snapshot"/pool/*.deb"'") ;;
+		"'"*) fail "unexpected APT download origin: $uri" ;;
+		*) continue ;;
+		esac
+		case "$file" in
+		"" | -* | *[!a-zA-Z0-9%+~._-]*) fail "invalid APT archive name: $file" ;;
+		esac
+		digest="${hash#SHA256:}"
+		case "$digest" in
+		*[!a-f0-9]*) fail "invalid APT SHA256 for $file" ;;
+		esac
+		[ "$hash" != "$digest" ] && [ "${#digest}" = 64 ] && [ -z "$extra" ] ||
+			fail "expected SHA256 for $file"
+		archive="$work/archives/$file"
+		printf '%s  %s\n' "$digest" "$archive" >>"$work/checksums" || return $?
+		if [ -f "$archive" ]; then
+			if printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status -; then
+				continue
+			fi
+			rm -f "$archive" || return $?
+		fi
+		uri="${uri#?}"
+		printf '%s\0%s\0%s\0' "${uri%?}" "$archive" "$hash" || return $?
+	done <"$work/plan" >"$work/queue"
+	if [ -s "$work/queue" ]; then
+		oliphaunt_acquisition_run 540 xargs -0 -P 6 -n 3 "$apt_helper" \
+			-o Acquire::https::CaInfo="$ca_bundle" \
+			-o Acquire::https::Timeout=30 -o Acquire::Retries=2 download-file \
+			<"$work/queue" || return $?
+	fi
+	if [ -s "$work/checksums" ]; then
+		sha256sum --check --strict "$work/checksums" >/dev/null || return $?
+	fi
+	# Once dpkg is unpacking, a short network timeout can leave the image
+	# half configured. Let the offline phase use the remaining shared budget.
+	apt_packages "$oliphaunt_acquisition_seconds" -o Dir::Cache::archives="$work/archives" --no-download \
 		install -y --no-install-recommends "$@"
 }
 

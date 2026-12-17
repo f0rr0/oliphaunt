@@ -103,15 +103,6 @@ if (!process.env.OLIPHAUNT_TRANSFER_FIXTURE_PHASE)
 if (!process.env.OLIPHAUNT_TRANSFER_FIXTURE_PHASE)
   test('artifact production waits for source check and test results without a dependency cycle', () => {
     const jobs = workflow.jobs;
-    const sourceJobs = new Set([
-      'affected',
-      'release-intent',
-      'check-targets',
-      'policy-targets',
-      'test-targets',
-      'checks',
-      'tests',
-    ]);
     const ancestors = (id, visiting = new Set()) => {
       assert(!visiting.has(id), `workflow dependency cycle at ${id}`);
       const chain = new Set([...visiting, id]);
@@ -123,6 +114,13 @@ if (!process.env.OLIPHAUNT_TRANSFER_FIXTURE_PHASE)
       }
       return result;
     };
+    // Derive the source gates' prerequisites from the actual DAG. A toolchain
+    // can be required to run a check, but product producers cannot move there.
+    const sourceJobs = new Set(['checks', 'tests', ...ancestors('checks'), ...ancestors('tests')]);
+    for (const id of sourceJobs) {
+      assert(!Object.hasOwn(CI_JOB_TARGETS, id), `${id} builds a product before source gates`);
+      assert(id === 'affected' || !jobs.builds.needs.includes(id), `${id} bypasses source gates`);
+    }
     for (const [id, job] of Object.entries(jobs)) {
       const dependencies = ancestors(id);
       if (sourceJobs.has(id) || !dependencies.has('affected')) continue;
@@ -136,7 +134,11 @@ if (!process.env.OLIPHAUNT_TRANSFER_FIXTURE_PHASE)
         `${id} inherits skipped optional source jobs through implicit success()`,
       );
       const direct = [job.needs ?? []].flat();
-      if (direct.includes('checks') && direct.includes('tests') && direct.length === 3) {
+      if (
+        direct.includes('checks') &&
+        direct.includes('tests') &&
+        direct.every((dependency) => sourceJobs.has(dependency))
+      ) {
         // Optional source matrices may be skipped; require the aggregate gate results.
         assert(
           job.if?.startsWith(

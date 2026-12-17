@@ -4,6 +4,7 @@ set -euo pipefail
   echo 'usage: release-please-state.sh ROOT HEAD_REF COMMAND [ARGS...]' >&2
   exit 2
 }
+owner="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd -P "$1"
 root="$PWD"
 head_ref="$2"
@@ -23,12 +24,8 @@ if [[ -n "$parent" && -z "$extra" ]]; then
 fi
 git ls-files -z --cached --others --exclude-standard -- Cargo.toml ':(glob)**/Cargo.toml' >"$state/cargo-files"
 if [[ -n "$parent" && -z "$extra" ]]; then
-  while IFS= read -r -d '' file; do
-    git ls-tree --name-only -z "$parent" -- ":(literal)$file" >"$state/prior-files"
-    if [[ -s "$state/prior-files" ]]; then
-      mkdir -p "$state/prior-cargo/$(dirname "$file")"
-      git show "$parent:$file" >"$state/prior-cargo/$file"
-    fi
-  done <"$state/cargo-files"
+  git ls-tree --name-only -r -z "$parent" >"$state/prior-files"
+  bash "$owner/../dev/bun.sh" "$owner/release-history.mts" blobs \
+    "$root" "$parent" "$state/cargo-files" "$state/prior-cargo" "$state/prior-files"
 fi
 "$@"

@@ -145,9 +145,6 @@ if [[ "${is_release_pr}" == true ]]; then
       --derive-products \
       --head-ref "${head_ref}"
   )"
-  bash tools/release/release-please-state.sh "$PWD" HEAD bash tools/release/with-release-history.sh "$PWD" "${head_ref}" tools/dev/bun.sh tools/release/verify-release-commit.mts \
-    --products-json "${release_products_json}" \
-    --head-ref "${head_ref}"
   consumer_products_json="${release_products_json}"
 elif [[ "${event_name}" == workflow_dispatch && "${full_ref}" == refs/heads/main && "${CI_RELEASE_PRODUCTS_JSON:-[]}" != '[]' ]]; then
   consumer_products_json="${CI_RELEASE_PRODUCTS_JSON}"

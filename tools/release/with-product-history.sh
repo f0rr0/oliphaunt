@@ -12,7 +12,7 @@ head="$(git -C "$repo" rev-parse --verify "$head_ref^{commit}")"
 empty=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 printf '%s\0%s\0%s\0' "$repo" "$head_ref" "$head" > "$state/context"
 printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$head_ref" "$head" "$head" "$head" "$empty" "$empty" > "$state/refs"
-mkdir -p "$state/trees/$head" "$state/changes"
+mkdir -p "$state/changes"
 : > "$state/ancestors"
 : > "$state/latest"
 record_ref() {
@@ -21,43 +21,45 @@ record_ref() {
   printf '%s\0%s\0' "$ref" "$commit" >> "$state/refs"
   if [[ -n "$commit" ]]; then
     printf '%s\0%s\0' "$commit" "$commit" >> "$state/refs"
-    mkdir -p "$state/trees/$commit"
-    if git -C "$repo" merge-base --is-ancestor "$commit" "$head"; then printf '%s\n' "$commit" >> "$state/ancestors"; fi
+    # Multiple product tags commonly resolve to the same release commit.
+    # Keep every ref, but compute ancestry only once for each distinct commit.
+    if [[ ! -d "$state/trees/$commit" ]]; then
+      mkdir -p "$state/trees/$commit"
+      if git -C "$repo" merge-base --is-ancestor "$commit" "$head"; then printf '%s\n' "$commit" >> "$state/ancestors"; fi
+    fi
+  fi
+  if [[ "${2:-}" == diff ]]; then
+    [[ -n "$commit" ]] || { echo "Cannot resolve diff base: $ref" >&2; exit 1; }
+    record_diff "$commit"
   fi
 }
 record_diff() {
-  local base="$1" commit="$1"
-  if [[ "$base" != "$empty" ]]; then commit="$(git -C "$repo" rev-parse --verify "$base^{commit}")"; fi
+  local commit="$1"
   [[ ! -f "$state/changes/$commit" ]] || return 0
-  if [[ "$base" == "$empty" ]]; then
+  if [[ "$commit" == "$empty" ]]; then
     git -C "$repo" diff --name-only -z "$empty" "$head" -- > "$state/changes/$commit"
   else
     git -C "$repo" diff --name-only -z "$commit...$head" -- > "$state/changes/$commit"
   fi
 }
 record_diff "$empty"
-if [[ -n "$base_ref" && "$base_ref" != "$empty" ]]; then record_ref "$base_ref"; record_diff "$base_ref"; fi
+if [[ -n "$base_ref" && "$base_ref" != "$empty" ]]; then record_ref "$base_ref" diff; fi
 while IFS= read -r -d '' prefix; do
   tag="$(git -C "$repo" describe --tags --abbrev=0 --match "${prefix}[0-9]*" "$head" 2>/dev/null || true)"
   printf '%s\0%s\0' "$prefix" "$tag" >> "$state/latest"
-  if [[ -n "$tag" ]]; then record_ref "$tag"; record_diff "$tag"; fi
+  if [[ -n "$tag" ]]; then record_ref "$tag" diff; fi
 done < "$state/prefixes"
 while IFS= read -r -d '' ref; do record_ref "$ref"; done < "$state/current-tags"
 release="$(git -C "$repo" log -1 --format=%H '--grep=^chore(release): ' "$head" -- .release-please-manifest.json)"
 if [[ -n "$release" ]]; then record_ref "$release"; fi
+mkdir -p "$state/trees/$head"
 for directory in "$state"/trees/*; do
-  git -C "$repo" ls-tree -r -z --name-only "$(basename "$directory")" > "$directory/files"
-  if git -C "$repo" cat-file -e "$(basename "$directory"):release-please-config.json" 2>/dev/null; then
+  commit="${directory##*/}"
+  git -C "$repo" ls-tree -r -z --name-only "$commit" > "$directory/files"
+  if git -C "$repo" cat-file -e "$commit:release-please-config.json" 2>/dev/null; then
     mkdir -p "$directory/blobs"
-    git -C "$repo" show "$(basename "$directory"):release-please-config.json" > "$directory/blobs/release-please-config.json"
+    git -C "$repo" show "$commit:release-please-config.json" > "$directory/blobs/release-please-config.json"
   fi
 done
-bash "$owner/../dev/bun.sh" "$reader" files
-for directory in "$state"/trees/*; do
-  commit="$(basename "$directory")"
-  while IFS= read -r -d '' file; do
-    mkdir -p "$directory/blobs/$(dirname "$file")"
-    git -C "$repo" show "$commit:$file" > "$directory/blobs/$file"
-  done < "$directory/selected"
-done
+bash "$owner/../dev/bun.sh" "$reader" files "$repo"
 "$@"

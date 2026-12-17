@@ -4,15 +4,15 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-
+import { createCratesIoReadGate } from './registry-http-retry.mts';
 import {
+  matchesPublishedNpmPackage,
   validateLockedRegistryReceipts,
   validateRegistryReceiptEvidence,
   verifyLockedCarrierIntegrity,
   verifyLockedRegistryIntegrity,
   writeRegistryReceiptEvidence,
 } from './registry-integrity.mts';
-import { createCratesIoReadGate } from './registry-http-retry.mts';
 
 const ROOT = path.resolve(import.meta.dir, '../..');
 const sha = (bytes, algorithm, encoding = 'hex') =>
@@ -416,5 +416,34 @@ test('writes and revalidates exhaustive empty evidence for a selected source-onl
     assert.deepEqual(verified.receipts, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('matches exact pre-bump npm bytes and rejects unproven registry identities', async () => {
+  const bytes = Buffer.from('packed sdk');
+  const name = '@scope/sdk';
+  const version = '1.2.3';
+  const dir = mkdtempSync(path.join(ROOT, 'target', 'npm-identity-'));
+  try {
+    const archive = path.join(dir, 'sdk.tgz');
+    writeFileSync(archive, bytes);
+    const metadata = {
+      name,
+      version,
+      dist: { integrity: `sha512-${sha(bytes, 'sha512', 'base64')}` },
+    };
+    const verify = (overrides = {}) =>
+      matchesPublishedNpmPackage(name, version, archive, async (url) => {
+        assert.equal(url, 'https://registry.npmjs.org/%40scope%2Fsdk/1.2.3');
+        return Response.json({ ...metadata, ...overrides });
+      });
+    assert.equal(await verify(), true);
+    writeFileSync(archive, Buffer.concat([bytes, Buffer.of(0)]));
+    assert.equal(await verify(), false);
+    await assert.rejects(verify({ name: 'other' }), /identity/);
+    await assert.rejects(verify({ version: '1.2.4' }), /identity/);
+    await assert.rejects(verify({ dist: { integrity: 'sha512-invalid' } }), /canonical/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

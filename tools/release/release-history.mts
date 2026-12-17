@@ -1,4 +1,11 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 function pairs(file) {
@@ -121,14 +128,57 @@ export function historyAncestor(root, commit, head) {
     .includes(commit);
 }
 
+function readInventory(file) {
+  const data = readFileSync(file, 'utf8');
+  if (data && !data.endsWith('\0')) throw new Error('incomplete path inventory ' + file);
+  return data.split('\0').filter(Boolean);
+}
+
+// Preserve Git's exact blob bytes (including symlink text) without running
+// checkout filters, or starting git, dirname and mkdir for every file.
+function snapshotBlobs(repo, commit, paths, destination) {
+  const files = paths.map(safePath);
+  if (!files.length) return;
+  const result = Bun.spawnSync(['git', 'cat-file', '--batch', '-z', '--buffer'], {
+    cwd: repo,
+    stdin: Buffer.from(files.map((file) => `${commit}:${file}\0`).join('')),
+    stdout: 'pipe',
+    stderr: 'inherit',
+  });
+  if (!result.success) throw new Error('could not read historical blobs for ' + commit);
+  // -z delimits requests, not responses. Git frames each blob with its
+  // byte count and terminates both the header and the content with LF.
+  const data = result.stdout;
+  let offset = 0;
+  for (const file of files) {
+    const newline = data.indexOf(10, offset);
+    if (newline < 0) throw new Error(`missing Git response for ${commit}:${file}`);
+    const header = data.toString('utf8', offset, newline);
+    const blob = /^[0-9a-f]+ blob ([0-9]+)$/u.exec(header);
+    if (!blob) throw new Error(`invalid or missing historical blob ${commit}:${file}`);
+    const end = newline + 1 + Number(blob[1]);
+    if (data[end] !== 10) throw new Error(`truncated Git response for ${commit}:${file}`);
+    const target = path.join(destination, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, data.subarray(newline + 1, end));
+    offset = end + 1;
+  }
+  if (offset !== data.length) throw new Error('unexpected trailing Git output');
+}
+
 if (import.meta.main) {
-  const [mode] = process.argv.slice(2);
+  const [mode, repo, ref, inventory, destination, priorFiles] = process.argv.slice(2);
+  if (!repo) throw new Error('missing historical source repository');
+  if (mode === 'blobs') {
+    const prior = priorFiles ? new Set(readInventory(priorFiles)) : null;
+    const files = readInventory(inventory).filter((file) => !prior || prior.has(file));
+    snapshotBlobs(repo, ref, files, destination);
+    process.exit(0);
+  }
   const directory = process.env.OLIPHAUNT_PRODUCT_HISTORY;
   if (!directory) throw new Error('missing product history destination');
   if (mode === 'files') {
-    const wanted = new Set(
-      readFileSync(path.join(directory, 'wanted-files'), 'utf8').split('\0').filter(Boolean),
-    );
+    const wanted = new Set(readInventory(path.join(directory, 'wanted-files')));
     for (const commit of readdirSync(path.join(directory, 'trees'))) {
       const stage = path.join(directory, 'trees', commit);
       const selected = new Set(
@@ -140,10 +190,11 @@ if (import.meta.main) {
           return mapped === null ? [] : [mapped];
         }),
       );
-      const files = readFileSync(path.join(stage, 'files'), 'utf8')
-        .split('\0')
-        .filter((file) => selected.has(file));
-      writeFileSync(path.join(stage, 'selected'), files.map((file) => file + '\0').join(''));
+      const files = readInventory(path.join(stage, 'files')).filter((file) => selected.has(file));
+      snapshotBlobs(repo, commit, files, path.join(stage, 'blobs'));
     }
-  } else throw new Error('usage: release-history.mts files');
+  } else
+    throw new Error(
+      'usage: release-history.mts files REPO | blobs REPO COMMIT INVENTORY DEST [PRIOR_FILES]',
+    );
 }

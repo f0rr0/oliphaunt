@@ -1171,13 +1171,19 @@ export function verifyReleaseCommit({ repo = ROOT, headRef = 'HEAD', products })
   };
 }
 
+// Derive and verify against the same immutable history snapshot. A caller
+// requesting product IDs must never receive an unverified manifest delta.
+function verifyDerivedProducts({ repo, headRef }) {
+  const { products } = deriveReleaseProducts({ repo, headRef });
+  return verifyReleaseCommit({ repo, headRef, products });
+}
+
 export function latestVerifiedReleaseCommit({ repo = ROOT, headRef = 'HEAD' } = {}) {
   const { release, commit } = releaseHistory(repo);
   if (releaseCommit(repo, headRef) !== commit)
     throw error('latest release history belongs to another head');
   if (release === '') return null;
-  const { products } = deriveReleaseProducts({ repo, headRef: release });
-  return verifyReleaseCommit({ repo, headRef: release, products });
+  return verifyDerivedProducts({ repo, headRef: release });
 }
 
 function parseArgs(argv) {
@@ -1240,7 +1246,7 @@ if (import.meta.main) {
     }
     const args = parseArgs(Bun.argv.slice(2));
     if (args.deriveProducts) {
-      console.log(JSON.stringify(deriveReleaseProducts(args).products));
+      console.log(JSON.stringify(verifyDerivedProducts(args).products));
     } else {
       const verified = verifyReleaseCommit(args);
       console.log(

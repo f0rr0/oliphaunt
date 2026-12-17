@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { GitHub, Manifest, registerChangelogNotes } from 'release-please';
 import { DefaultChangelogNotes } from 'release-please/build/src/changelog-notes/default.js';
 import { parseConventionalCommits } from 'release-please/build/src/commit.js';
@@ -11,6 +13,7 @@ import { GenericJson } from 'release-please/build/src/updaters/generic-json.js';
 import { ReleasePleaseManifest } from 'release-please/build/src/updaters/release-please-manifest.js';
 import { Version } from 'release-please/build/src/version.js';
 import { defaultExtensionReleasePlan } from './default-extension-release-plan.mts';
+import { matchesPublishedNpmPackage } from './registry-integrity.mts';
 import {
   buildBoundCompatibilityProducts,
   releaseDependencyPlan,
@@ -20,8 +23,34 @@ import {
   compatibilityVersionEntries,
   loadGraph,
   productCompatibilityVersion,
+  ROOT,
 } from './release-graph.mts';
 import { syncTomlStringPath } from './sync-release-pr.mts';
+
+// Compare at the published version, before any workspace dependency propagation.
+// A matching archive proves equivalence only when it is the entire distribution.
+function standaloneNpmPackage(product, config) {
+  return (
+    config.releaseType === 'node' &&
+    product?.version !== '0.0.0' &&
+    isDeepStrictEqual(product?.release_artifacts, ['npm-package']) &&
+    isDeepStrictEqual(product.publish_targets, ['npm']) &&
+    isDeepStrictEqual(product.registry_packages, [`npm:${config.packageName}`]) &&
+    !Object.keys(product.compatibility_versions ?? {}).length
+  );
+}
+
+async function packageMatchesRegistry(product, name) {
+  execFileSync(process.env.MOON_BIN || 'moon', ['run', `${product.id}:package`, '--force'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: { ...process.env, GH_TOKEN: undefined, GITHUB_TOKEN: undefined },
+  });
+  const dir = path.join(ROOT, 'target/sdk-artifacts', product.id);
+  const packages = readdirSync(dir).filter((file) => file.endsWith('.tgz'));
+  if (packages.length !== 1) throw new Error(`Expected one npm archive for ${product.id}`);
+  return matchesPublishedNpmPackage(name, product.version, path.join(dir, packages[0]));
+}
 
 // Supply source ownership and public host support intent. Release Please
 // owns version policy, changelog text and ecosystem updaters in both cases.
@@ -30,6 +59,7 @@ export function includeOwnedSourceCommits(
   github,
   graph,
   readCompatibility = productCompatibilityVersion,
+  matchesPublished = packageMatchesRegistry,
 ) {
   const observed = [];
   const iterate = github.mergeCommitIterator.bind(github);
@@ -56,15 +86,20 @@ export function includeOwnedSourceCommits(
           ]),
         );
         for (const [ownerPath, config] of Object.entries(manifest.repositoryConfig)) {
+          // A release tag may point at a commit outside this directory. Cut
+          // the full timeline first, then union direct and shared ownership.
           const boundary = releasesByPath[ownerPath]?.sha;
-          const selected = new Map(
-            (commitsByPath[ownerPath] ?? []).map((commit) => [commit.sha, commit]),
-          );
-          for (const commit of observed) {
-            if (commit.sha === boundary) break;
-            if (owners.get(commit.sha).has(config.component)) selected.set(commit.sha, commit);
+          const published = manifest.releasedVersions[ownerPath]?.toString();
+          const end = boundary
+            ? observed.findIndex(({ sha }) => sha === boundary)
+            : observed.length;
+          if (end < 0 || (!boundary && published && published !== '0.0.0')) {
+            throw new Error(`Missing release boundary for ${config.component}@${published}`);
           }
-          commitsByPath[ownerPath] = observed.filter((commit) => selected.has(commit.sha));
+          const direct = new Set((commitsByPath[ownerPath] ?? []).map(({ sha }) => sha));
+          commitsByPath[ownerPath] = observed
+            .slice(0, end)
+            .filter(({ sha }) => direct.has(sha) || owners.get(sha).has(config.component));
         }
         const entries = compatibilityVersionEntries(graph.products, { requireSourceProduct: true });
         const hasReleaseIntent = (ownerPath, config) => {
@@ -77,6 +112,22 @@ export function includeOwnedSourceCommits(
             (commit) => commit.notes?.length || releaseTypes.has(commit.type),
           );
         };
+        for (const [ownerPath, config] of Object.entries(manifest.repositoryConfig)) {
+          const product = graph.products[config.component];
+          if (
+            !standaloneNpmPackage(product, config) ||
+            !hasReleaseIntent(ownerPath, config) ||
+            config.releaseAs ||
+            parseConventionalCommits(commitsByPath[ownerPath]).some((commit) => commit.notes.length)
+          )
+            continue;
+          if (await matchesPublished(product, config.packageName)) {
+            console.info(
+              `Skipping unchanged published package ${config.packageName}@${product.version}`,
+            );
+            commitsByPath[ownerPath] = [];
+          }
+        }
         const workspaceIntent = Object.entries(manifest.repositoryConfig).some(
           ([ownerPath, config]) =>
             config.releaseType === 'rust' && hasReleaseIntent(ownerPath, config),
@@ -130,7 +181,7 @@ export function includeOwnedSourceCommits(
             {
               sha: '',
               files: [],
-              message: `fix!: replace exact host support ${changes.map(({ producer, before, after }) => `${producer}@${before} with ${producer}@${after}`).join('; ')}`,
+              message: `fix: align the supported runtime versions\n\nBREAKING CHANGE: replace exact host support ${changes.map(({ producer, before, after }) => `${producer}@${before} with ${producer}@${after}`).join('; ')}`,
             },
           ]);
           const strategy = strategies[ownerPath];
@@ -268,7 +319,12 @@ export function useSourceDate(sourceDate) {
     (options) =>
       new DefaultChangelogNotes({
         ...options,
-        headerPartial: (options.headerPartial ?? header).replaceAll('{{date}}', sourceDate),
+        headerPartial: (options.headerPartial ?? header)
+          .replaceAll('{{date}}', sourceDate)
+          .replaceAll(
+            '{{compareUrlFormat}}',
+            '{{host}}/{{owner}}/{{repository}}/compare/{{previousTag}}...{{currentTag}}',
+          ),
       }),
   );
 }

@@ -98,8 +98,8 @@ jobs, and publish/finalization jobs are restore-only.
 
 The bounded writer inventory is executable policy, not a convention:
 
-- the primary Linux x64 WASIX runtime producer may write its Rust, Wasmer LLVM,
-  BuildKit, and exact WASIX compilation caches;
+- the shared WASIX builder may write the BuildKit cache. The Linux x64 WASIX
+  runtime producer may write its Rust, Wasmer LLVM and exact compilation caches.
 - the iOS exact-extension producer may write one 512 MiB ccache entry after a
   miss;
 - the Kotlin SDK package producer may let `actions/setup-java` write the Gradle

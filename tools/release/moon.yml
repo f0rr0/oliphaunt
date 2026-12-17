@@ -231,6 +231,7 @@ tasks:
       - /src/native/runtime/tools/native-runtime-payload.mts
       - /tools/release/platform-compatibility-policy.mts
       - /tools/release/release-artifact-targets.mts
+      - /tools/release/registry-{integrity,http-retry}.mts
       - /tools/release/prepare-release-candidate.mts
       - /tools/release/prepare-release-candidate.test.mts
       - /tools/release/close-release-candidate.sh
@@ -242,6 +243,7 @@ tasks:
       - /tools/release/verify-release-commit.mts
       - /tools/release/release-please-state.sh
       - /tools/release/with-{product,release}-history.sh
+      - /tools/release/release-history.mts
       - /tools/release/release-dependency-plan.mts
       - /tools/release/frozen-consumer.mts
       - /tools/release/frozen-extension-consumer.mts
