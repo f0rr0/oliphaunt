@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/f0rr0/oliphaunt/compare/liboliphaunt-wasix-postmaster-v0.1.1...liboliphaunt-wasix-postmaster-v0.1.2) (2026-12-17)
+
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+
 ## [0.1.1]() (2026-09-29)
 
 

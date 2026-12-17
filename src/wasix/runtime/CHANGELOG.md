@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.3](https://github.com/f0rr0/oliphaunt/compare/liboliphaunt-wasix-v0.3.2...liboliphaunt-wasix-v0.3.3) (2026-12-17)
+
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+* **extensions:** update pg_textsearch to 1.5.1 ([#124](https://github.com/f0rr0/oliphaunt/issues/124)) ([a9206c2](https://github.com/f0rr0/oliphaunt/commit/a9206c24fdac6247a5c6cc54ef99524528beb58f))
+
+
+### Bug Fixes
+
+* **ci:** stabilize Apple artifacts and harden cross-platform builds ([#302](https://github.com/f0rr0/oliphaunt/issues/302)) ([896a629](https://github.com/f0rr0/oliphaunt/commit/896a629034fb8bff861d4657390ecea058cc8778))
+* **release:** bind publication to package contracts and consumers ([#288](https://github.com/f0rr0/oliphaunt/issues/288)) ([027ffdc](https://github.com/f0rr0/oliphaunt/commit/027ffdcca83824a7a455926d4546a6b98b09c3c2))
+* **release:** bound product history and share the verified WASIX builder ([#306](https://github.com/f0rr0/oliphaunt/issues/306)) ([b521e31](https://github.com/f0rr0/oliphaunt/commit/b521e317f6133580341ed486a01bce8390d324b8))
+
 ## [0.3.2]() (2026-10-07)
 
 
