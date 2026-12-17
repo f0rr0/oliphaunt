@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-extension-pg-ivm-v0.3.2...oliphaunt-extension-pg-ivm-v0.4.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace exact host support liboliphaunt-native@0.3.3 with liboliphaunt-native@0.3.4; liboliphaunt-wasix@0.3.2 with liboliphaunt-wasix@0.3.3
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+
+
+### Bug Fixes
+
+* align the supported runtime versions
+* **release:** bind publication to package contracts and consumers ([#288](https://github.com/f0rr0/oliphaunt/issues/288)) ([027ffdc](https://github.com/f0rr0/oliphaunt/commit/027ffdcca83824a7a455926d4546a6b98b09c3c2))
+
 ## [0.3.2]() (2026-10-09)
 
 

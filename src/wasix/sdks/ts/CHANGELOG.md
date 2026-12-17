@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.3](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-wasix-ts-v0.2.2...oliphaunt-wasix-ts-v0.2.3) (2026-12-17)
+
+
+### Features
+
+* **extensions:** add PostGIS raster and companion support ([#123](https://github.com/f0rr0/oliphaunt/issues/123)) ([e3ce4d0](https://github.com/f0rr0/oliphaunt/commit/e3ce4d0ef67dfcddbfc9cd5fce795b06ae6cdb5f))
+* **extensions:** update pg_textsearch to 1.5.1 ([#124](https://github.com/f0rr0/oliphaunt/issues/124)) ([a9206c2](https://github.com/f0rr0/oliphaunt/commit/a9206c24fdac6247a5c6cc54ef99524528beb58f))
+
+
+### Bug Fixes
+
+* **ci:** stabilize Apple artifacts and harden cross-platform builds ([#302](https://github.com/f0rr0/oliphaunt/issues/302)) ([896a629](https://github.com/f0rr0/oliphaunt/commit/896a629034fb8bff861d4657390ecea058cc8778))
+* **release:** bind publication to package contracts and consumers ([#288](https://github.com/f0rr0/oliphaunt/issues/288)) ([027ffdc](https://github.com/f0rr0/oliphaunt/commit/027ffdcca83824a7a455926d4546a6b98b09c3c2))
+* **release:** bind qualification to exact package versions ([#280](https://github.com/f0rr0/oliphaunt/issues/280)) ([cd68c6c](https://github.com/f0rr0/oliphaunt/commit/cd68c6c9655f53c50a3a98d4db36cfc256d26a3c))
+* **release:** validate default SDK and extension installations ([#293](https://github.com/f0rr0/oliphaunt/issues/293)) ([8316eb4](https://github.com/f0rr0/oliphaunt/commit/8316eb419999f47d6d4a61a8444e6c5ef32caf46))
+* **wasix-ts:** initialize browser Worker storage without a seed ([#286](https://github.com/f0rr0/oliphaunt/issues/286)) ([0f5bfcd](https://github.com/f0rr0/oliphaunt/commit/0f5bfcdb42389ce8ad6a8f479203471d827a3865))
+
+
+### Dependencies
+
+* Require liboliphaunt-wasix@0.3.3 for the default extension install.
+* Require oliphaunt-wasix-napi@0.2.2 for the default extension install.
+
 ## [0.2.2]() (2026-10-07)
 
 
