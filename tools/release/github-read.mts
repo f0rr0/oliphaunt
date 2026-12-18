@@ -14,6 +14,8 @@ const DEFAULTS = Object.freeze({
   maxDelayMs: 8_000,
 });
 const GITHUB_PAGINATION_PAGE_SIZE = 100;
+// Each Actions job includes its full step list. Large pages can time out at GitHub.
+const GITHUB_JOBS_PAGE_SIZE = 40;
 const GITHUB_PAGINATION_MAX_PAGES = 1_000;
 const INTEGER = /^(?:0|[1-9][0-9]*)$/u;
 const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
@@ -499,7 +501,7 @@ function validateGithubPaginationLink(
   const expectedQuery = [
     ...expected.fixedQuery,
     ['page', String(linkedPage)],
-    ['per_page', String(GITHUB_PAGINATION_PAGE_SIZE)],
+    ['per_page', String(expected.pageSize)],
   ].sort(
     ([leftName, leftValue], [rightName, rightValue]) =>
       compareText(leftName, rightName) || compareText(leftValue, rightValue),
@@ -512,9 +514,10 @@ function validateGithubPaginationLink(
 
 export async function requestGithubPages(endpoint, options = {}) {
   const environment = options.environment ?? process.env;
-  const expected = paginationEndpoint(endpoint);
   const label = options.label ?? 'GitHub paginated JSON read';
   const itemsField = options.itemsField ?? null;
+  const pageSize = itemsField === 'jobs' ? GITHUB_JOBS_PAGE_SIZE : GITHUB_PAGINATION_PAGE_SIZE;
+  const expected = { ...paginationEndpoint(endpoint), pageSize };
   const maxPages = options.maxPages ?? GITHUB_PAGINATION_MAX_PAGES;
   const settings = githubReadOptionsFromEnv(options.environment ?? process.env, options);
   const now = settings.now ?? Date.now;
@@ -541,7 +544,7 @@ export async function requestGithubPages(endpoint, options = {}) {
   let canonicalRepositoryPath = null;
   for (let page = 1; page <= maxPages; page += 1) {
     const query = new URLSearchParams(expected.fixedQuery);
-    query.set('per_page', String(GITHUB_PAGINATION_PAGE_SIZE));
+    query.set('per_page', String(pageSize));
     query.set('page', String(page));
     const pageEndpoint = `${expected.requestedPath.slice(1)}?${query.toString()}`;
     const pageLabel = `${label} page ${page}`;
@@ -573,9 +576,9 @@ export async function requestGithubPages(endpoint, options = {}) {
         : data !== null && !Array.isArray(data) && typeof data === 'object'
           ? data[itemsField]
           : undefined;
-    if (!Array.isArray(pageRows) || pageRows.length > GITHUB_PAGINATION_PAGE_SIZE) {
+    if (!Array.isArray(pageRows) || pageRows.length > pageSize) {
       throw new GitHubReadError(
-        `${pageLabel} must contain an array of at most ${GITHUB_PAGINATION_PAGE_SIZE} rows` +
+        `${pageLabel} must contain an array of at most ${pageSize} rows` +
           (itemsField === null ? '' : ` in ${itemsField}`),
       );
     }
@@ -591,7 +594,7 @@ export async function requestGithubPages(endpoint, options = {}) {
       );
     }
     if (!links.has('next')) return rows;
-    if (pageRows.length !== GITHUB_PAGINATION_PAGE_SIZE) {
+    if (pageRows.length !== pageSize) {
       throw new GitHubReadError(
         `${pageLabel} advertised a next page after only ${pageRows.length} rows`,
       );
