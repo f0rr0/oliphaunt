@@ -365,9 +365,9 @@ test('environment and override settings enforce fixed retry, timeout, and memory
 test('native HTTP pagination retains exact page queries, link validation, and one deadline', async () => {
   const { requestGithubPages } = await import('./github-read.mts');
   const endpoint = 'repos/f0rr0/oliphaunt/actions/runs/9/jobs?filter=latest';
-  const full = Array.from({ length: 100 }, (_, id) => ({ id }));
+  const full = Array.from({ length: 40 }, (_, id) => ({ id }));
   const next =
-    'https://api.github.com/repositories/123/actions/runs/9/jobs?filter=latest&per_page=100&page=2';
+    'https://api.github.com/repositories/123/actions/runs/9/jobs?filter=latest&per_page=40&page=2';
   const calls = [];
   const rows = await requestGithubPages(endpoint, {
     environment: {},
@@ -377,17 +377,18 @@ test('native HTTP pagination retains exact page queries, link validation, and on
       assert.equal(options.redirect, 'error');
       return calls.length === 1
         ? Response.json({ jobs: full }, { headers: { link: `<${next}>; rel="next"` } })
-        : Response.json({ jobs: [{ id: 100 }] });
+        : Response.json({ jobs: [{ id: 40 }] });
     },
   });
-  assert.equal(rows.length, 101);
+  assert.equal(rows.length, 41);
   assert.deepEqual(
     calls.map((url) => new URL(url).search),
-    ['?filter=latest&per_page=100&page=1', '?filter=latest&per_page=100&page=2'],
+    ['?filter=latest&per_page=40&page=1', '?filter=latest&per_page=40&page=2'],
   );
   for (const [link, jobs, message] of [
     [next.replace('api.github.com', 'example.invalid'), full, /canonical GitHub API origin/u],
     [next.replace('filter=latest', 'filter=all'), full, /exact page query/u],
+    [next.replace('per_page=40', 'per_page=100'), full, /exact page query/u],
     [next, [], /advertised a next page/u],
   ]) {
     let reads = 0;
