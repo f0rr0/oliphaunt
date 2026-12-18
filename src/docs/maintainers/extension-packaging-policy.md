@@ -80,7 +80,14 @@ SQL extension and carries the verified browser byte closure required to
 materialize it. Native hosts validate that identity and resolve the SQL name
 against the frozen catalog embedded in their Node-API addon. Contrib
 members use exact package subpaths so importing one member does not create an
-implicit selector group. Each extension product freezes its own archive
+implicit selector group. When an external WASIX extension requires a contrib
+member, its npm package pins the contrib package to the exact WASIX runtime
+version in its compatibility record. Its descriptor imports the required
+subpaths and includes their transitive carriers once, preserving each carrier's
+owner, version and archive URL. An application can select PostGIS alone and
+still load the required `fuzzystrmatch` archive.
+
+Each extension product freezes its own archive
 identity and `oliphaunt-wasix-extension-install-v1` projection: dependencies,
 load order, lifecycle, installed files, compact module hashes, required core
 exports, and unresolved imports. The compatible host checks the carried bytes

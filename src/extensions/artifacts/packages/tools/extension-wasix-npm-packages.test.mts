@@ -6,11 +6,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 
 import { createDeterministicTar } from '../../../../../tools/packaging/cargo-source-package.mts';
@@ -461,6 +463,57 @@ test('contrib subpath imports carry their exact transitive dependency closure', 
     cube: './cube',
     earthdistance: './earthdistance',
   });
+});
+
+function installFixture(root, fixture) {
+  const result = { staged: [], skipped: [] };
+  stageExtensionWasixNpmPackages([fixture.extensionRoot], path.join(root, 'staging'), result);
+  const unpacked = extractPackage(
+    packedTarball(result),
+    path.join(root, fixture.product, 'unpacked'),
+  );
+  const name = extensionNpmWasixPackageForProduct(fixture.product);
+  const installed = path.join(root, 'node_modules', name);
+  mkdirSync(path.dirname(installed), { recursive: true });
+  renameSync(unpacked, installed);
+  return installed;
+}
+
+test('an external WASIX package imports the exact contrib closure with its original owners', async () => {
+  const root = temporaryRoot('oliphaunt-wasix-npm-contrib-');
+  const fixture = singletonFixture(root, { dependencies: ['cube', 'earthdistance', 'plpgsql'] });
+  const contrib = bundleFixture(root);
+  const installed = installFixture(root, fixture);
+  const packageJson = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8'));
+  expect(packageJson.dependencies).toEqual({
+    [extensionNpmWasixPackageForProduct(contrib.product)]: contrib.version,
+  });
+  const contribDir = installFixture(root, contrib);
+  const { descriptor } = await inspectPackedDescriptor(path.join(installed, 'index.js'));
+  expect(
+    descriptor.carriers.map(({ sqlName, product, version }) => [sqlName, product, version]),
+  ).toEqual([
+    ['cube', contrib.product, contrib.version],
+    ['earthdistance', contrib.product, contrib.version],
+    [fixture.sqlName, fixture.product, fixture.version],
+  ]);
+  expect(fileURLToPath(descriptor.carriers[0].source)).toContain(contribDir);
+  expect(fileURLToPath(descriptor.carriers[2].source)).toContain(installed);
+});
+
+test('rejects an installed contrib descriptor from another WASIX runtime', async () => {
+  const root = temporaryRoot('oliphaunt-wasix-npm-incompatible-');
+  const installed = installFixture(root, singletonFixture(root, { dependencies: ['cube'] }));
+  const contrib = bundleFixture(root);
+  const contribDir = installFixture(root, contrib);
+  const file = path.join(contribDir, 'descriptors', 'cube.js');
+  writeFileSync(
+    file,
+    readFileSync(file, 'utf8').replaceAll(JSON.stringify(contrib.version), '"99.99.99"'),
+  );
+  await expect(inspectDescriptor(path.join(installed, 'index.js'))).rejects.toThrow(
+    /Incompatible WASIX contrib descriptor/,
+  );
 });
 
 test('rejects a cyclic descriptor dependency without recursing indefinitely', async () => {
