@@ -39,7 +39,7 @@ tasks:
     command: "src/extensions/tests/native/tools/run-native-extension-lifecycle-proof.sh"
     deps:
       - "extension-artifacts-native:build-target"
-      - "liboliphaunt-native:build-runtime-desktop-target"
+      - "liboliphaunt-native:package-runtime-desktop-target"
       - "postgres-tools-native:package-assets"
       - "oliphaunt-broker:build-release-assets"
       - "oliphaunt-rust:package"
