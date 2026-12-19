@@ -686,8 +686,9 @@ for (const scenario of [
         frozenConsumerMatrix(plan).include.length,
       );
       if (scenario.products.includes('oliphaunt-rust')) {
+        // The SDK can already require an older broker at the start of this release.
         expect(readCompatibility('oliphaunt-rust', 'oliphaunt-broker')).toBe(
-          graph.products['oliphaunt-broker'].version,
+          readCompatibility('oliphaunt-rust', 'oliphaunt-broker', undefined, { ref: source }),
         );
         expect(products['oliphaunt-broker'].version).not.toBe(
           graph.products['oliphaunt-broker'].version,

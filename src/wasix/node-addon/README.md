@@ -123,6 +123,15 @@ archive with source/artifact provenance before `bun pm pack`. Per-target jobs do
 not write the shared checksum filename; the aggregate release-assets task
 writes one canonical checksum manifest after all four target outputs merge.
 
+On macOS ARM64, build the addon with `tools/build-native.sh`. It applies
+[Wasmer #6834](https://github.com/wasmerio/wasmer/pull/6834) to a private
+copy of the locked compiler, verifies the resulting file against upstream
+and passes the override to Cargo for this build only. The fix registers
+unwind offsets relative to the loaded code and data even when they sit below
+the addon in memory. A plain Cargo build skips this step. Remove the backport
+when the pinned toolchain includes the fix and supports all target backends.
+Wasmer 7.3 dropped the Windows LLVM backend.
+
 The supported target set is intentionally closed: macOS arm64, Linux arm64 or
 x64 with glibc, and Windows x64 with MSVC. macOS x64, Linux musl, and Windows
 arm64 do not have carriers. The native builder detects its Linux libc and

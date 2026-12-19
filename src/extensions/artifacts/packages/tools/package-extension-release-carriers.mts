@@ -38,7 +38,9 @@ import {
 import { RUST_BUILD_SCRIPT_SHA256 } from '../../../../../tools/packaging/rust-build-script-sha256.mts';
 import {
   compareText,
+  contribCarrierDescriptor,
   extensionRegistryPackageTargetSets,
+  extensionSqlNames,
 } from '../../../../../tools/release/release-artifact-targets.mts';
 import {
   buildIosCarrierManifest,
@@ -879,17 +881,6 @@ function portableWasixExtensionAssets(extensionDir, manifest, releaseManifest) {
     fail(TOOL, `${product}@${version} has an incomplete portable WASIX extension member set`);
   }
 
-  const memberNames = new Set(members.map(({ sqlName }) => sqlName));
-  for (const { sqlName, install } of members) {
-    for (const dependency of install.dependencies) {
-      if (memberNames.has(dependency) || WASIX_RUNTIME_SUPPORT_SQL_NAMES.has(dependency)) continue;
-      fail(
-        TOOL,
-        `${product}@${version}/${sqlName} has unsupported cross-product or unavailable WASIX dependency ${JSON.stringify(dependency)}`,
-      );
-    }
-  }
-
   if (!frozen.bundle) {
     const [member] = members;
     const archive = path.join(extensionDir, 'release-assets', member.asset.name);
@@ -1098,7 +1089,8 @@ function materializeBundleMemberArchive(runtimeSet, member, destination) {
   return destination;
 }
 
-function wasixDescriptorClosure(runtimeSet, rootSqlName) {
+function wasixDescriptorClosure(runtimeSet, rootSqlName, product, version) {
+  const external = new Set();
   const bySqlName = new Map(runtimeSet.members.map((member) => [member.sqlName, member]));
   const visiting = new Set();
   const visited = new Set();
@@ -1118,13 +1110,39 @@ function wasixDescriptorClosure(runtimeSet, rootSqlName) {
     }
     for (const dependency of member.install.dependencies) {
       if (bySqlName.has(dependency)) visit(dependency);
+      else if (!WASIX_RUNTIME_SUPPORT_SQL_NAMES.has(dependency)) external.add(dependency);
     }
     visiting.delete(sqlName);
     visited.add(sqlName);
     closure.push(member);
   };
   visit(rootSqlName);
-  return closure;
+  if (external.size === 0) return { closure, contrib: null };
+
+  // Contrib is released with the WASIX runtime. Its subpaths own their bytes
+  // and transitive dependencies even when this product is packaged alone.
+  const { artifactProduct, wasixOwner } = contribCarrierDescriptor(TOOL);
+  const known = new Set(extensionSqlNames(artifactProduct, TOOL));
+  for (const dependency of external) {
+    if (
+      product === artifactProduct ||
+      runtimeSet.compatibility.wasixRuntimeProduct !== wasixOwner ||
+      !known.has(dependency)
+    ) {
+      fail(
+        TOOL,
+        `${product}@${version}/${rootSqlName} has unsupported cross-product or unavailable WASIX dependency ${JSON.stringify(dependency)}`,
+      );
+    }
+  }
+  return {
+    closure,
+    contrib: {
+      product: artifactProduct,
+      packageName: extensionNpmWasixPackageForProduct(artifactProduct),
+      names: [...external].sort(compareText),
+    },
+  };
 }
 
 function descriptorAssetSource(descriptorPath, sqlName) {
@@ -1139,6 +1157,7 @@ export function renderWasixExtensionDescriptorModule({
   sqlName,
   carriers,
   compatibility,
+  contrib = null,
   descriptorPath = 'index.js',
 }) {
   let frozenCompatibility;
@@ -1196,7 +1215,15 @@ export function renderWasixExtensionDescriptorModule({
       '  },',
     ].join('\n'),
   );
+  const imports =
+    contrib?.names.map(
+      (name, index) =>
+        `import dependency${index} from ${JSON.stringify(`${contrib.packageName}/${name}`)};`,
+    ) ?? [];
+  const dependencyRows =
+    contrib?.names.map((name, index) => `  [${JSON.stringify(name)}, dependency${index}],`) ?? [];
   return [
+    ...imports,
     'function deepFreeze(value) {',
     '  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {',
     '    for (const child of Object.values(value)) deepFreeze(child);',
@@ -1214,7 +1241,31 @@ export function renderWasixExtensionDescriptorModule({
     `  wasixRuntimeVersion: ${JSON.stringify(frozenCompatibility.wasixRuntimeVersion)},`,
     '});',
     '',
+    ...(contrib
+      ? [
+          'const required = new Map();',
+          'for (const [name, dependency] of [',
+          ...dependencyRows,
+          ']) {',
+          `  if (dependency.sqlName !== name || dependency.product !== ${JSON.stringify(contrib.product)} ||`,
+          '      dependency.version !== compatibility.wasixRuntimeVersion ||',
+          '      Object.keys(compatibility).some(key => dependency.compatibility[key] !== compatibility[key])) {',
+          '    throw new Error("Incompatible WASIX contrib descriptor for " + name);',
+          '  }',
+          '  for (const carrier of dependency.carriers) {',
+          '    const previous = required.get(carrier.sqlName);',
+          '    if (carrier.product !== dependency.product || carrier.version !== dependency.version ||',
+          '        (previous && previous.sha256 !== carrier.sha256)) {',
+          '      throw new Error("Conflicting WASIX contrib carrier for " + carrier.sqlName);',
+          '    }',
+          '    required.set(carrier.sqlName, carrier);',
+          '  }',
+          '}',
+          '',
+        ]
+      : []),
     'const carriers = deepFreeze([',
+    ...(contrib ? ['  ...required.values(),'] : []),
     ...carrierRows,
     ']);',
     '',
@@ -1358,11 +1409,19 @@ function writeWasixExtensionNpmPackage(packageDir, { product, version, runtimeSe
 
   const exports = {};
   const memberExports = {};
+  const dependencies = {};
   for (const member of runtimeSet.members) {
     const descriptorPath = bundle ? `descriptors/${member.sqlName}.js` : 'index.js';
     const typesPath = descriptorPath.replace(/[.]js$/u, '.d.ts');
-    const closure = wasixDescriptorClosure(runtimeSet, member.sqlName);
+    const { closure, contrib } = wasixDescriptorClosure(
+      runtimeSet,
+      member.sqlName,
+      product,
+      version,
+    );
+    if (contrib) dependencies[contrib.packageName] = runtimeSet.compatibility.wasixRuntimeVersion;
     const module = renderWasixExtensionDescriptorModule({
+      contrib,
       product,
       version,
       sqlName: member.sqlName,
@@ -1426,6 +1485,7 @@ function writeWasixExtensionNpmPackage(packageDir, { product, version, runtimeSe
         ]),
       ),
     },
+    ...(Object.keys(dependencies).length ? { dependencies } : {}),
     ...(runtimeSet.members.some(wasixMemberRequiresAot)
       ? {
           optionalDependencies: Object.fromEntries(
