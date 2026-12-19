@@ -2,7 +2,7 @@
 
 The WASIX build applies `wasix-tiger-geocoder.patch` before generating
 Tiger Geocoder's install and upgrade SQL. All targets share this payload.
-On Windows MSVC, Wasmer 7.3 lacks nested exception handling. The host
+On Windows MSVC, Wasmer lacks nested exception handling. The host
 routes every PostgreSQL error to the top-level recovery boundary, bypassing
 PL/pgSQL exception handlers. macOS and Linux use nested recovery.
 

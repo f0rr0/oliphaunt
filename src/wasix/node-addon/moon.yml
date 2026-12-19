@@ -129,6 +129,8 @@ tasks:
       - "/src/wasix/node-addon/packages/**/*"
       - "/src/wasix/node-addon/src/**/*"
       - "/src/wasix/node-addon/tools/build-native.sh"
+      - "/src/wasix/node-addon/tools/prepare-macos-wasmer.mts"
+      - "/src/wasix/node-addon/tools/wasmer-macos-compact-unwind.patch"
       - "/src/wasix/node-addon/tools/native-build-data.mts"
       - "/src/wasix/node-addon/tools/workspace-runtime-contract.mts"
       - "/src/wasix/node-addon/tools/check-build-inputs.mts"
