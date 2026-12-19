@@ -376,6 +376,16 @@ function transferResponse(response, owner) {
 async function exerciseDatabase(constructor, owner) {
   const database = await constructor.open(openOptions);
   try {
+    // Exercise nested PG_CATCH through the loaded addon before reusing this connection.
+    // MSVC uses top-level process-exit recovery instead of Wasm exception handling.
+    if (expectedTarget !== 'windows-x64-msvc') {
+      const caught = await database.execProtocolRaw(simpleQuery(
+        "DO $$ BEGIN RAISE EXCEPTION 'expected'; EXCEPTION WHEN raise_exception THEN " +
+        "PERFORM set_config('oliphaunt.caught', '42', true); END $$; " +
+        "SELECT current_setting('oliphaunt.caught')"
+      ));
+      verifySimpleQuery(caught, owner + '-caught-exception');
+    }
     const response = await database.execProtocolRaw(simpleQuery('SELECT 42::text AS answer'));
     verifySimpleQuery(transferResponse(response, owner), owner);
   } finally {

@@ -1748,9 +1748,8 @@ fn is_wasm_uncaught_exception(err: &wasmer::RuntimeError) -> bool {
 }
 
 fn host_requires_process_exit_error_recovery() -> bool {
-    // Wasmer 7.2.1 disables its WebAssembly exception-handling tests on
-    // Windows. Keep PostgreSQL's proven top-level process-exit recovery there;
-    // other hosts retain nested PG_TRY/PG_CATCH unwinding.
+    // MSVC uses PostgreSQL's top-level process-exit recovery. Other hosts
+    // retain nested PG_TRY/PG_CATCH unwinding through Wasmer.
     cfg!(target_env = "msvc")
 }
 

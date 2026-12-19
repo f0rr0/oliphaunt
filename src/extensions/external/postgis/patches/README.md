@@ -1,8 +1,10 @@
 # PostGIS patches
 
 The WASIX build applies `wasix-tiger-geocoder.patch` before generating
-Tiger Geocoder's install and upgrade SQL. Wasmer 7.2.1 can crash in
-macOS ARM64 stack unwinding even for errors that PL/pgSQL catches.
+Tiger Geocoder's install and upgrade SQL. All targets share this payload.
+On Windows MSVC, Wasmer 7.3 lacks nested exception handling. The host
+routes every PostgreSQL error to the top-level recovery boundary, bypassing
+PL/pgSQL exception handlers. macOS and Linux use nested recovery.
 
 PostGIS 3.6.4 tries to detach `tiger_data` even when the schema is absent
 or independently owned. The patch checks extension membership first so

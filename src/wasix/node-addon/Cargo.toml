@@ -2,7 +2,7 @@
 name = "oliphaunt-wasix-napi"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.95"
 description = "Node-API adapter for the Oliphaunt WASIX Rust runtime."
 repository = "https://github.com/f0rr0/oliphaunt"
 homepage = "https://oliphaunt.dev"
