@@ -1346,7 +1346,7 @@
     "collector": "src/extensions/tools/collect-wasix-evidence.sh",
     "kind": "exact-sha-ci"
   },
-  "source-digest": "sha256:49dd933337d1a0c56aacfa974d701900816f96e44e47a2ac0cd3dedc509da1be",
+  "source-digest": "sha256:c4d1b9ccb3c6e8c5a576297bae0aa067bda89cc30926e89f13b58a9d4f3f58ff",
   "source-digest-inputs": [
     "src/third-party/postgres/source.toml",
     "src/extensions/catalog/extensions.source.json",
@@ -1389,6 +1389,7 @@
     "src/extensions/external/pgtap/targets/wasix.toml",
     "src/extensions/external/pgtap/upstream-license-data.json",
     "src/extensions/external/postgis/patches/README.md",
+    "src/extensions/external/postgis/patches/wasix-tiger-geocoder.patch",
     "src/extensions/external/postgis/recipe.toml",
     "src/extensions/external/postgis/targets/native-static-registry.toml",
     "src/extensions/external/postgis/targets/native.toml",

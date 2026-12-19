@@ -41,6 +41,7 @@ source-digest-inputs = [
   "src/extensions/external/pgtap/targets/wasix.toml",
   "src/extensions/external/pgtap/upstream-license-data.json",
   "src/extensions/external/postgis/patches/README.md",
+  "src/extensions/external/postgis/patches/wasix-tiger-geocoder.patch",
   "src/extensions/external/postgis/recipe.toml",
   "src/extensions/external/postgis/targets/native-static-registry.toml",
   "src/extensions/external/postgis/targets/native.toml",

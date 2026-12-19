@@ -66,6 +66,8 @@ oliphaunt_wasix_apply_wasix_profile build
 source_commit="$(oliphaunt_wasix_source_commit "$POSTGIS_SOURCE_DIR")"
 script_sha256="$(oliphaunt_wasix_script_sha256 "$0")"
 helper_sha256="$(oliphaunt_wasix_script_sha256 "$ROOT/wasix_third_party.sh")"
+tiger_patch="$REPO_ROOT/src/extensions/external/postgis/patches/wasix-tiger-geocoder.patch"
+tiger_patch_sha256="$(oliphaunt_wasix_script_sha256 "$tiger_patch")"
 time_helper="$REPO_ROOT/src/extensions/external/postgis/tools/reproducible-time.sh"
 date_shim="$REPO_ROOT/src/extensions/external/postgis/tools/reproducible-bin/date"
 # shellcheck source=/dev/null
@@ -79,6 +81,7 @@ wasixcc_version="${wasixcc_version%%$'\n'*}"
 stamp="source=$source_commit
 script=$script_sha256
 helper=$helper_sha256
+tiger_patch=$tiger_patch_sha256
 reproducible_time_helper=$time_helper_sha256
 reproducible_date_shim=$date_shim_sha256
 source_date_epoch=$source_date_epoch
@@ -99,6 +102,9 @@ fi
   rm -rf "$POSTGIS_BUILD_DIR"
   mkdir -p "$(dirname "$POSTGIS_BUILD_DIR")"
   oliphaunt_wasix_copy_source_clean "$POSTGIS_SOURCE_DIR" "$POSTGIS_BUILD_DIR"
+
+  # Both install and upgrade scripts use the same editable-object SQL.
+  patch -d "$POSTGIS_BUILD_DIR" -p1 -F 0 -f < "$tiger_patch"
 
   geos_config="$POSTGIS_BUILD_DIR/oliphaunt-geos-config"
   cat >"$geos_config" <<EOF

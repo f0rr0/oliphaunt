@@ -1,0 +1,65 @@
+--- a/extensions/postgis_tiger_geocoder/Makefile.in
++++ b/extensions/postgis_tiger_geocoder/Makefile.in
+@@ -108,3 +108,2 @@ sql/$(EXTENSION)--ANY--$(EXTVERSION).sql: ../postgis_extension_helper.sql sql/ti
+ 	cat $^ > $@
+-	echo "SELECT postgis_extension_drop_if_exists('${EXTENSION}', 'DROP SCHEMA tiger_data');" >> $@
+ 	cat @srcdir@/../postgis_extension_helper_uninstall.sql  >> $@
+@@ -190,3 +189,2 @@ sql/tiger_geocoder.sql.in: sql_bits/norm_addy_create.sql.in \
+ 	cat $^ > $@
+-	echo "SELECT postgis_extension_drop_if_exists('${EXTENSION}', 'DROP SCHEMA tiger_data');" >> $@
+ 	cat @srcdir@/../postgis_extension_helper_uninstall.sql  >> $@
+--- a/extensions/postgis_tiger_geocoder/sql_bits/mark_editable_objects.sql.in
++++ b/extensions/postgis_tiger_geocoder/sql_bits/mark_editable_objects.sql.in
+@@ -4 +4,20 @@ SELECT pg_catalog.pg_extension_config_dump('pagc_lex', 'WHERE is_custom=true');
+ SELECT pg_catalog.pg_extension_config_dump('pagc_rules', 'WHERE is_custom=true');
++
++-- A legacy extension may own tiger_data. Detach it so user data survives
++-- DROP EXTENSION. An absent or independently owned schema needs no change.
++DO $$
++BEGIN
++    IF EXISTS (
++        SELECT FROM pg_catalog.pg_depend d
++        JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
++        JOIN pg_catalog.pg_namespace n ON n.oid = d.objid
++        WHERE d.classid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
++          AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
++          AND d.deptype = 'e'
++          AND e.extname = 'postgis_tiger_geocoder'
++          AND n.nspname = 'tiger_data'
++    ) THEN
++        ALTER EXTENSION postgis_tiger_geocoder DROP SCHEMA tiger_data;
++    END IF;
++END
++$$;
+--- a/extensions/postgis_tiger_geocoder/sql_bits/upgrade_before.sql.in
++++ b/extensions/postgis_tiger_geocoder/sql_bits/upgrade_before.sql.in
+@@ -1,10 +1,20 @@
+--- these introduced in PostGIS 2.4
+-DO language plpgsql
+-$$
+-    BEGIN
++-- These attributes were introduced in PostGIS 2.4. Some installations
++-- already have one or both. Avoid raising a duplicate-column exception.
++DO $$
++BEGIN
++    IF NOT EXISTS (
++        SELECT FROM pg_catalog.pg_attribute
++        WHERE attrelid = 'tiger.norm_addy'::pg_catalog.regclass
++          AND attname = 'zip4' AND NOT attisdropped
++    ) THEN
+         ALTER TYPE tiger.norm_addy ADD ATTRIBUTE zip4 varchar;
++    END IF;
++    IF NOT EXISTS (
++        SELECT FROM pg_catalog.pg_attribute
++        WHERE attrelid = 'tiger.norm_addy'::pg_catalog.regclass
++          AND attname = 'address_alphanumeric' AND NOT attisdropped
++    ) THEN
+         ALTER TYPE tiger.norm_addy ADD ATTRIBUTE address_alphanumeric varchar;
+-    EXCEPTION
+-        WHEN others THEN  -- ignore the error probably cause it already exists
+-    END;
+-$$;
+\ No newline at end of file
++    END IF;
++END
++$$;
