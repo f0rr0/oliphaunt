@@ -551,6 +551,23 @@ rerun retains the original workflow SHA and approved candidate even after `main`
 advances. Normal publication remains exact-SHA and lock-bound after the first
 mutation.
 
+### Reproduce an installed package failure
+
+The consumer job records each failure and keeps running independent cases.
+Inspect the result JSON and its adjacent logs in the consumer results artifact.
+A changed frozen input stops the run immediately. Any failure blocks publication.
+
+On the same OS and architecture, use a clean checkout with the verified capsule
+extracted and the same toolchain as the failed job. Copy the exact case ID from
+the result JSON and run the existing consumer with a fresh output path.
+
+```sh
+bun tools/release/frozen-consumer.mts replay target/release/publication-lock.json "$case_id" target/replay.json
+```
+
+The replay installs from the same locked archives and records a diagnostic plan
+digest. Only the complete hosted run can satisfy publication readiness.
+
 ## Publish order
 
 Cross-registry publication cannot be atomic. Normal `publish` is one

@@ -42,6 +42,7 @@ export const CONSUMER_CONFIGURATION_FILES = [
   'src/wasix/sdks/ts/tools/frozen-consumer.mts',
   'src/wasix/sdks/ts/tools/frozen-browser-consumer.mts',
   'src/wasix/sdks/ts/tools/browser-cdp.mts',
+  'src/test-fixtures/extensions/pg_textsearch.sql',
   'src/wasix/sdks/ts/package.json',
   'src/native/runtime/smoke/frozen-consumer.c',
   'src/native/runtime/tools/native-smoke-data.mts',

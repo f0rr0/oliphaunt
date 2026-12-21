@@ -90,7 +90,11 @@ export function exampleCargoReleaseVersionBindings() {
         entryParts,
         versionPaths: [entryParts, [...entryParts, 'version']],
         sourceProduct: followsRuntime || followsBroker ? sdk : carrier.product,
-        projection: Boolean(followsRuntime || followsBroker),
+        projectionProduct: followsRuntime
+          ? policy.runtime.product
+          : followsBroker
+            ? 'oliphaunt-broker'
+            : undefined,
         expected: `=${effectiveVersion(version)}`,
         wrapped: true,
       });
@@ -108,7 +112,7 @@ export function exampleCargoReleaseVersionBindings() {
         entryParts,
         versionPaths: [entryParts],
         sourceProduct: runtimeVersion ? sdk : policy.runtime.product,
-        projection: Boolean(runtimeVersion),
+        projectionProduct: runtimeVersion ? policy.runtime.product : undefined,
         expected: effectiveVersion(runtimeVersion ?? products[0].version),
         wrapped: false,
       });

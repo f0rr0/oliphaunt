@@ -10,6 +10,11 @@ import { createCdpClient } from './browser-cdp.mts';
 const root = process.argv[2];
 assert(root, 'browser consumer requires its external app directory');
 const packages: { name: string; sqlName: string }[] = JSON.parse(process.argv[3]);
+const bm25 = readFileSync(path.join(root, 'pg_textsearch.sql'), 'utf8')
+  .split('-- oliphaunt-statement')
+  .map((sql) => sql.trim())
+  .filter(Boolean);
+assert(bm25.length, 'missing BM25 verification statements');
 writeFileSync(path.join(root, 'index.html'), '<script type="module" src="/probe.ts"></script>');
 writeFileSync(
   path.join(root, 'probe.ts'),
@@ -18,48 +23,41 @@ import Default from '@oliphaunt/wasix-ts';
 import Worker from '@oliphaunt/wasix-ts/worker';
 import { checkExtensions } from './extensions.mts';
 ${packages.map(({ name }, index) => `import extension${index} from ${JSON.stringify(name)};`).join('\n')}
+const bm25 = ${JSON.stringify(bm25)};
 const state = document.documentElement.dataset;
 state.frozenState = 'running';
 (async () => {
   const answers: (string | null)[] = [];
   const requested = [${packages.map(({ sqlName }, index) => `{ extension: extension${index}, sqlName: ${JSON.stringify(sqlName)} }`).join(',')}];
-  async function expectRejection(Oliphaunt, inputs, matches) {
-    let db;
-    try {
-      db = await Oliphaunt.open({ extensions: inputs.map(item => item.extension) });
-    } catch (error) {
-      if (matches(error)) return;
-      throw error;
-    }
-    await db.close();
-    throw new Error('Browser accepted an unsupported extension configuration');
-  }
-  // Both browser entrypoints reject shared-memory extensions. Check every
-  // such package independently, including requirements of its dependencies.
-  const worker = [];
+  // Chromium limits synchronous WebAssembly compilation in a Window.
+  // Test the size guard for each affected package and run all of them in the worker.
   const direct = [];
   for (const item of requested) {
-    const shared = item.extension.carriers.filter(c => c.install.lifecycle.sharedMemoryRequired);
     const oversized = item.extension.carriers.some(c =>
       c.install.nativeModules.some(module => module.size > 8 * 1024 * 1024));
-    if (shared.length) {
-      const requiresSharedMemory = error => shared.some(c =>
-        error.message.includes("'" + c.sqlName + "' requires shared-memory behavior"));
-      await expectRejection(Worker, [item], requiresSharedMemory);
-      if (!oversized) await expectRejection(Default, [item], requiresSharedMemory);
-    } else {
-      worker.push(item);
-      if (!oversized) direct.push(item);
+    if (!oversized) {
+      direct.push(item);
+      continue;
     }
-    // Chromium limits synchronous WebAssembly compilation on the main thread.
-    if (oversized) await expectRejection(Default, [item], error =>
-      error instanceof TypeError && error.message.includes('larger than 8 MiB') &&
-      error.message.includes('@oliphaunt/wasix-ts/worker'));
+    let unexpected;
+    try {
+      unexpected = await Default.open({ extensions: [item.extension] });
+    } catch (error) {
+      if (error instanceof TypeError && error.message.includes('larger than 8 MiB') &&
+          error.message.includes('@oliphaunt/wasix-ts/worker')) continue;
+      throw error;
+    }
+    await unexpected.close();
+    throw new Error('Chromium Window accepted an oversized native module');
   }
-  for (const [Oliphaunt, inputs] of [[Default, direct], [Worker, worker]] as const) {
+  for (const [Oliphaunt, inputs] of [[Default, direct], [Worker, requested]] as const) {
     const db = await Oliphaunt.open({ extensions: inputs.map(item => item.extension) });
     try {
       await checkExtensions(db, inputs.map(item => item.sqlName));
+      if (inputs.some(item => item.sqlName === 'pg_textsearch')) {
+        for (const sql of bm25) await db.exec(sql);
+        console.info('BM25 checks passed', Oliphaunt === Default ? 'Window' : 'Worker');
+      }
       answers.push((await db.queryRaw('SELECT 42::int AS answer')).getText(0, 'answer'));
     }
     finally { await db.close(); }

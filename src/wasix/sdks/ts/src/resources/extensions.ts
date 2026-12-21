@@ -1,3 +1,10 @@
+import type { WasixAssetManifest } from '../core/types.js';
+import { WASIX_PHYSICAL_IDENTITY, type WasixPhysicalIdentity } from '../storage/database-root.js';
+import type {
+  SerializedOpenOptions,
+  SerializedRuntimeDescriptor,
+  SerializedToolRuntimeDescriptor,
+} from '../workers/rpc.js';
 import {
   clusterSeedMount,
   decompressIfNeeded,
@@ -8,13 +15,6 @@ import {
   type WasixDirectoryMount,
   type WasixRuntimeLayout,
 } from './archive.js';
-import type {
-  SerializedOpenOptions,
-  SerializedRuntimeDescriptor,
-  SerializedToolRuntimeDescriptor,
-} from '../workers/rpc.js';
-import { WASIX_PHYSICAL_IDENTITY, type WasixPhysicalIdentity } from '../storage/database-root.js';
-import type { WasixAssetManifest } from '../core/types.js';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const SQL_NAME = /^[a-z0-9][a-z0-9_-]*$/;
@@ -392,11 +392,6 @@ export function resolveWasixExtensions(
     if (visited.has(sqlName)) {
       return;
     }
-    if (extension.lifecycle['shared-memory-required']) {
-      throw new Error(
-        `selected WASIX extension '${sqlName}' requires shared-memory behavior that the @oliphaunt/wasix-ts host has not qualified`,
-      );
-    }
     if (visiting.has(sqlName)) {
       throw new Error(`cyclic WASIX extension dependency involving '${sqlName}'`);
     }
@@ -560,6 +555,7 @@ export function mergeExtensionStartupGUCs(
   appendCsv(merged[SHARED_PRELOAD_LIBRARIES], sharedPreloads, seenSharedPreloads);
 
   for (const extension of extensions) {
+    let declaresPreload = false;
     for (const assignment of extension.lifecycle['startup-config']) {
       const equals = assignment.indexOf('=');
       const name = assignment.slice(0, equals).trim();
@@ -570,6 +566,7 @@ export function mergeExtensionStartupGUCs(
         );
       }
       if (name === SHARED_PRELOAD_LIBRARIES) {
+        declaresPreload ||= value.split(',').some((item) => item.trim().length > 0);
         appendCsv(value, sharedPreloads, seenSharedPreloads);
         continue;
       }
@@ -580,6 +577,13 @@ export function mergeExtensionStartupGUCs(
         );
       }
       merged[name] = value;
+    }
+    // PostgreSQL allocates shared state during startup in the WASIX instance.
+    // A later LOAD cannot register the required shared-memory hooks.
+    if (extension.lifecycle['shared-memory-required'] && !declaresPreload) {
+      throw new Error(
+        `WASIX extension '${extension['sql-name']}' requires a shared_preload_libraries startup declaration for shared memory`,
+      );
     }
   }
   if (sharedPreloads.length > 0) {
