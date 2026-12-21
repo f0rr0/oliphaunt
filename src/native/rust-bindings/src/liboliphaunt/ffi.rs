@@ -362,7 +362,29 @@ fn load_native_library(path: &Path) -> Result<Library> {
             })?;
         Ok(Library::from(library))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+            Library as WindowsLibrary,
+        };
+        // The packaged DLL imports siblings (including ICU) from the staged
+        // bin directory. Include it for this load without changing process PATH.
+        let absolute = std::path::absolute(path).map_err(|err| {
+            Error::Engine(format!("resolve native library {}: {err}", path.display()))
+        })?;
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        let library =
+            unsafe { WindowsLibrary::load_with_flags(&absolute, flags) }.map_err(|err| {
+                let cause = std::error::Error::source(&err).unwrap_or(&err);
+                Error::Engine(format!(
+                    "load native liboliphaunt library {}: {cause}",
+                    absolute.display()
+                ))
+            })?;
+        Ok(Library::from(library))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let library = unsafe { Library::new(path) }.map_err(|err| {
             Error::Engine(format!(
