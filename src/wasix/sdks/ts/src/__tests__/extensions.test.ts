@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-
+import type { WasixAssetManifest } from '../core/types.js';
 import type { ExtractedArchive, WasixRuntimeLayout } from '../resources/archive.js';
 import {
   assertClusterSeedProfileContract,
@@ -16,7 +16,6 @@ import {
   resolveWasixExtensions,
 } from '../resources/extensions.js';
 import type { SerializedExtensionCarrier, SerializedRuntimeDescriptor } from '../workers/rpc.js';
-import type { WasixAssetManifest } from '../core/types.js';
 
 type ProjectedExtension = ReturnType<typeof resolveWasixExtensions>['extensions'][number];
 type ProjectedLifecycle = ProjectedExtension['lifecycle'];
@@ -218,7 +217,7 @@ describe('WASIX TypeScript extensions', () => {
     ).toThrow('runtime archive SHA-256 does not match the canonical manifest');
   });
 
-  it('materializes declared native load order and fails closed on shared-memory requirements', () => {
+  it('materializes declared native load order', () => {
     const ordered = extension('ordered', {
       installedFiles: ['share/postgresql/extension/ordered.control', 'lib/postgresql/ordered.so'],
       loadOrder: ['lib/postgresql/ordered.so'],
@@ -228,11 +227,25 @@ describe('WASIX TypeScript extensions', () => {
         'load-order'
       ],
     ).toEqual(['lib/postgresql/ordered.so']);
+  });
 
-    const shared = extension('shared', { sharedMemoryRequired: true });
-    expect(() => resolveWasixExtensions(manifest(), carrierMap(shared), ['shared'])).toThrow(
-      'requires shared-memory behavior that the @oliphaunt/wasix-ts host has not qualified',
-    );
+  it('preloads modules requesting shared memory before startup, including transitive dependencies', () => {
+    const shared = extension('shared', {
+      sharedMemoryRequired: true,
+      startupConfig: ['shared_preload_libraries=shared'],
+    });
+    const root = extension('consumer', { dependencies: ['shared'] });
+    const plan = resolveWasixExtensions(manifest(), carrierMap(shared, root), ['consumer']);
+    expect(
+      mergeExtensionStartupGUCs({ shared_preload_libraries: 'caller,shared' }, plan.extensions),
+    ).toEqual({ shared_preload_libraries: 'caller,shared' });
+    expect(mergeExtensionStartupGUCs({}, plan.extensions)).toEqual({
+      shared_preload_libraries: 'shared',
+    });
+    const missing = extension('missing', { sharedMemoryRequired: true });
+    expect(() =>
+      mergeExtensionStartupGUCs({ shared_preload_libraries: 'caller' }, [missing]),
+    ).toThrow('requires a shared_preload_libraries startup declaration');
   });
 
   it('merges shared preloads and rejects conflicting scalar startup settings', () => {

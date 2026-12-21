@@ -534,6 +534,9 @@ export function planForReleaseProducts(
   // A dependency-only release must still prove that unchanged SDKs and
   // extensions retain their compatibility pins across package managers.
   roots.add('release-tools:version-pins-unit');
+  // Qualification must also exercise the release controller, including historical
+  // version verification, even when no release-tool source changed.
+  roots.add('release-tools:test');
   const excludedTargets = new Set(RELEASE_ONLY_TARGETS);
   const reusePublished =
     products.length === 1 &&

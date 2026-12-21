@@ -3,8 +3,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import path from 'node:path';
 import process from 'node:process';
 import { electronReleaseDependencies } from '../../src/examples/tools/example-release-dependencies.mts';
-import { exampleCargoReleaseVersionBindings } from './example-cargo-versions.mts';
 import { isDefaultExtensionRequirement } from './consumer-compatibility.mts';
+import { exampleCargoReleaseVersionBindings } from './example-cargo-versions.mts';
 import {
   nativeToolsOptionalPackageProducts,
   registryPackageRows,
@@ -169,7 +169,10 @@ function snapshotPaths() {
     const config = path.join(stage, 'config.json');
     if (existsSync(config)) {
       const packages = JSON.parse(readFileSync(config, 'utf8')).packages ?? {};
-      for (const entry of publicSupportEntries())
+      for (const entry of compatibilityVersionEntries(loadProducts(TOOL), {
+        requireSourceProduct: true,
+        prefix: TOOL,
+      }))
         selected.add(supportPathAtConfig(entry, { packages }));
       for (const [packagePath, value] of Object.entries(packages)) {
         selected.add(canonicalVersionFile(packagePath, value, value.component));
@@ -373,10 +376,18 @@ function derivedVersionRules() {
   };
 
   const buildBound = buildBoundCompatibilityProducts(products);
-  for (const entry of compatibilityVersionEntries(products, {
+  const compatibility = compatibilityVersionEntries(products, {
     requireSourceProduct: true,
     prefix: TOOL,
-  })) {
+  });
+  const projection = (sdk, runtime) => {
+    const entries = compatibility.filter(
+      (entry) => entry.product === sdk && entry.sourceProduct === runtime,
+    );
+    if (!entries.length) throw error(`missing compatibility declaration for ${sdk} and ${runtime}`);
+    return entries;
+  };
+  for (const entry of compatibility) {
     const separator = entry.parser.indexOf(':');
     const parser = separator === -1 ? entry.parser : entry.parser.slice(0, separator);
     const expression = separator === -1 ? '' : entry.parser.slice(separator + 1);
@@ -414,12 +425,11 @@ function derivedVersionRules() {
     versionPaths,
     sourceProduct,
     wrapped,
-    projection,
-    expected,
+    projectionProduct,
   } of exampleCargoReleaseVersionBindings()) {
     for (const parts of versionPaths) {
       const rule = addStructured('toml', file, parts, sourceProduct, wrapped);
-      if (projection) rule.projection = expected;
+      if (projectionProduct) rule.projection = projection(sourceProduct, projectionProduct);
     }
   }
 
@@ -433,7 +443,7 @@ function derivedVersionRules() {
     );
   }
 
-  for (const { packageName, version } of electronReleaseDependencies(ROOT)) {
+  for (const { packageName } of electronReleaseDependencies(ROOT)) {
     const owners = Object.keys(products)
       .flatMap((product) => registryPackageRows({ product, packageKind: 'npm' }, TOOL))
       .filter((row) => row.packageName === packageName)
@@ -452,7 +462,7 @@ function derivedVersionRules() {
     );
     if (packageName === '@oliphaunt/extension-contrib-pg18') {
       rule.sourceProduct = 'oliphaunt-js';
-      rule.projection = version;
+      rule.projection = projection(rule.sourceProduct, 'liboliphaunt-native');
     }
   }
 
@@ -481,12 +491,6 @@ function derivedVersionRules() {
 }
 
 function productTransition(rule, before, after, transitions, productVersions) {
-  if (rule.projection !== undefined)
-    return (
-      transitions.some(({ product }) => product === rule.sourceProduct) &&
-      typeof before === 'string' &&
-      after === rule.projection
-    );
   // Default-install updates are checked by consumer admission and registry availability.
   if (rule.consumerProduct !== undefined) {
     return (
@@ -680,6 +684,19 @@ function authorizedDerivedStructuredChange(context, rules) {
     return true;
   }
   const rule = rules.structured.get(structuredRuleKey(context.type, context.file, context.parts));
+  // A historical example follows the SDK pins in the verified commit. A
+  // later SDK repair in the checkout must neither authorize nor invalidate it.
+  if (rule?.projection) {
+    if (
+      !context.transitions.some(({ product }) => product === rule.sourceProduct) ||
+      typeof context.before !== 'string'
+    )
+      return false;
+    return rule.projection.every((entry) => {
+      const pin = supportValueAtCommit(context.repo, context.commit, entry);
+      return SEMVER.test(pin) && context.after === (rule.wrapped ? `=${pin}` : pin);
+    });
+  }
   if (rule !== undefined)
     return productTransition(
       rule,

@@ -953,11 +953,16 @@ async function npmConsumer(
       path.join(ROOT, 'tools/release/frozen-extension-consumer.mts'),
       path.join(directory, 'extensions.mts'),
     );
-    if (test.integration === 'browser')
+    if (test.integration === 'browser') {
+      copyFileSync(
+        path.join(ROOT, 'src/test-fixtures/extensions/pg_textsearch.sql'),
+        path.join(directory, 'pg_textsearch.sql'),
+      );
       copyFileSync(
         path.join(ROOT, 'src/wasix/sdks/ts/tools/browser-cdp.mts'),
         path.join(directory, 'browser-cdp.mts'),
       );
+    }
     const runtime = test.integration === 'browser' ? 'node' : (test.integration ?? 'node');
     const args =
       runtime === 'deno'
@@ -1611,7 +1616,19 @@ async function swiftConsumer(test, lock, directory, environment) {
 }
 
 export async function runFrozenConsumers(lock, target, output) {
+  return runConsumerPlan(lock, frozenConsumerPlan(lock), target, output);
+}
+
+// Reuse installation, integrity checks and execution. Always give a replay a
+// distinct plan digest, even for a release containing a single case.
+export async function replayFrozenConsumer(lock, caseId, output) {
   const plan = frozenConsumerPlan(lock);
+  const cases = plan.cases.filter((test) => test.id === caseId);
+  if (cases.length !== 1) throw new Error(`expected one frozen consumer for ${caseId}`);
+  return runConsumerPlan(lock, { ...plan, diagnostic: true, cases }, cases[0].target, output);
+}
+
+async function runConsumerPlan(lock, plan, target, output) {
   const tests = plan.cases.filter((test) => test.target === target);
   if (!tests.length) throw new Error(`no required consumer cases for ${target}`);
   const platform = DESKTOP_TARGETS[target];
@@ -1619,6 +1636,7 @@ export async function runFrozenConsumers(lock, target, output) {
     throw new Error(`consumer host does not match ${target}`);
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'oliphaunt-frozen-consumers-'));
   const result = {
+    ...(plan.diagnostic ? { diagnostic: true } : {}),
     producer: {
       controllerSHA: process.env.GITHUB_SHA,
       runId: Number(process.env.GITHUB_RUN_ID),
@@ -1646,6 +1664,7 @@ export async function runFrozenConsumers(lock, target, output) {
     const repository =
       capabilities.maven || capabilities.expo ? stageFrozenMaven(lock, scratch) : null;
     const installations = new Map();
+    const failures = [];
     for (const [index, test] of tests.entries()) {
       const key = consumerInstallationKey(test);
       const previous = installations.get(key);
@@ -1709,8 +1728,18 @@ export async function runFrozenConsumers(lock, target, output) {
               `${path.basename(output)}.logs/case-${index}/${carrier.ecosystem === 'npm' ? 'install' : 'execute'}.log`,
           });
       } catch (cause) {
-        result.cases.push({ ...test, status: 'failure', error: String(cause) });
-        throw cause;
+        // Keep independent cases running. A failed installation or execution
+        // must never supply evidence or a reusable directory to another case.
+        installations.delete(key);
+        result.cases.push({
+          ...test,
+          status: 'failure',
+          error: String(cause),
+          logReference: `${path.basename(output)}.logs/case-${index}`,
+        });
+        failures.push(new Error(`${test.id}: ${String(cause)}`, { cause }));
+        // A modified candidate invalidates all subsequent checks.
+        verifyFrozenFiles(lock);
       } finally {
         writeJson(output, result);
         const logs = `${output}.logs/case-${index}`;
@@ -1724,6 +1753,8 @@ export async function runFrozenConsumers(lock, target, output) {
       }
     }
     verifyFrozenFiles(lock);
+    if (failures.length)
+      throw new AggregateError(failures, failures.map((failure) => failure.message).join('\n'));
     return result;
   } finally {
     registry?.close();
@@ -1752,5 +1783,10 @@ if (import.meta.main) {
       );
     }
   } else if (operation === 'run') await runFrozenConsumers(lock, args[0], args[1]);
-  else throw new Error('usage: frozen-consumer.mts <plan LOCK OUTPUT|run LOCK TARGET OUTPUT>');
+  else if (operation === 'replay' && args.length === 2)
+    await replayFrozenConsumer(lock, args[0], args[1]);
+  else
+    throw new Error(
+      'usage: frozen-consumer.mts <plan LOCK OUTPUT|run LOCK TARGET OUTPUT|replay LOCK CASE_ID OUTPUT>',
+    );
 }
