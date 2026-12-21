@@ -1031,7 +1031,15 @@ jobs:
         env:
           CONSUMER_TARGET: ${{ matrix.target }}
           FROZEN_CONSUMER_NPM_CLI: ${{ steps.consumer_npm.outputs.npm-cli }}
-        run: bun tools/release/frozen-consumer.mts run "$PUBLICATION_LOCK_PATH" "$CONSUMER_TARGET" "target/consumer-results/$CONSUMER_TARGET.json"
+        run: |
+          # Consumers discard inherited Cargo settings. Keep the validated MSVC
+          # tools ahead of Git Bash's unrelated link.exe for Rust and C builds.
+          if [[ -n "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]]; then
+            linker="$(cygpath -u "$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")"
+            export PATH="${linker%/*}:$PATH"
+            test "$(command -v link.exe)" -ef "$linker"
+          fi
+          bun tools/release/frozen-consumer.mts run "$PUBLICATION_LOCK_PATH" "$CONSUMER_TARGET" "target/consumer-results/$CONSUMER_TARGET.json"
       - name: Preserve resolver traces and execution logs
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
