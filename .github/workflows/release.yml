@@ -953,7 +953,8 @@ jobs:
   frozen-consumers:
     name: Frozen consumers (${{ matrix.target }})
     needs: [plan-candidate, prepare-candidate]
-    if: ${{ needs.prepare-candidate.result == 'success' }}
+    # Reusing CI or a frozen candidate skips the upstream qualification request.
+    if: ${{ !cancelled() && needs.plan-candidate.result == 'success' && needs.prepare-candidate.result == 'success' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-candidate.outputs.consumer_matrix) }}
@@ -1909,7 +1910,8 @@ jobs:
   request-docs-refresh:
     name: Refresh published docs
     needs: publish
-    if: ${{ needs.publish.outputs.promoted == 'true' }}
+    # Qualification requests and registry bootstrap can both be skipped.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.promoted == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: Production
