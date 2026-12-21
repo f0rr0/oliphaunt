@@ -44,6 +44,7 @@ export const CONSUMER_CONFIGURATION_FILES = [
   'src/wasix/sdks/ts/tools/browser-cdp.mts',
   'src/wasix/sdks/ts/package.json',
   'src/native/runtime/smoke/frozen-consumer.c',
+  'src/native/runtime/tools/native-smoke-data.mts',
   'tools/release/release-artifact-targets.mts',
   'tools/release/github-read.mts',
   '.github/actions/setup-node-bun/action.yml',
