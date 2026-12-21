@@ -915,7 +915,18 @@ async function cargoConsumer(test, carrier, lock, directory, config, environment
         'fn main() { oliphaunt_build::configure(); }\n',
       );
     }
-    fixture = `use ${carrier.name.replaceAll('-', '_')}::Oliphaunt;\nfn main() -> Result<(), Box<dyn std::error::Error>> { ${carrier.name === 'oliphaunt' ? 'oliphaunt::register_build_resources!();' : ''} let mut db = Oliphaunt::open()?; let result = db.sql("SELECT 42::int4 AS answer").query()?; assert_eq!(result.rows()[0].try_get::<i32>("answer")?, 42); db.close()?; Ok(()) }\n`;
+    fixture = `use ${carrier.name.replaceAll('-', '_')}::Oliphaunt;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ${carrier.name === 'oliphaunt' ? 'oliphaunt::register_build_resources!();' : ''}
+    let mut db = Oliphaunt::open()?;
+    let result = db.sql("SELECT 42::int4 AS answer").query()?;
+    let answer: i32 = result.rows()[0].try_get("answer")?;
+    assert_eq!(answer, 42);
+    db.close()?;
+    Ok(())
+}
+`;
   }
   writeFileSync(path.join(directory, 'Cargo.toml'), manifest);
   writeFileSync(path.join(directory, 'src/main.rs'), fixture);
