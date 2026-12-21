@@ -32,7 +32,13 @@ import {
   lockedCarrierFile,
   lockedPublicationFiles,
 } from './publication-lock.mts';
-import { DESKTOP_TARGETS } from './release-artifact-targets.mts';
+import {
+  DESKTOP_TARGETS,
+  extensionMetadata,
+  extensionProductForSqlName,
+  extensionPublicDependencySqlNames,
+  extensionReleaseProduct,
+} from './release-artifact-targets.mts';
 import { loadProducts, ROOT } from './release-graph.mts';
 
 const TARGETS = Object.entries(DESKTOP_TARGETS).filter(([, platform]) => platform.npmOs);
@@ -382,6 +388,7 @@ export async function frozenNpmRegistry(packages, { fetchImpl = fetch } = {}) {
   return {
     url: server.url.toString(),
     observed,
+    manifestFor: (name, version) => byName.get(name)?.get(version)?.manifest,
     integrityFor: (name, version) => integrity.get(byName.get(name)?.get(version)),
     close: () => server.stop(true),
   };
@@ -442,33 +449,93 @@ async function command(argv, directory, environment, log, timeout = 30 * 60_000)
   }
 }
 
-async function nativePackageConsumer(test, installed, lock, directory, environment) {
-  const metadata = installed.oliphaunt ?? {};
-  if (!metadata.product?.startsWith('oliphaunt-extension-') || !metadata.liboliphauntVersion)
-    return;
-  const target = test.target;
-  // A facade chooses its ordinary optional dependency for this host.
+// The native SDK resolves separately distributed SQL dependencies through
+// the application's packages. Derive those providers from the extension graph.
+function nativeDependencyPackages(test, carrier, registry, lock) {
+  const metadata = registry.manifestFor(carrier.name, carrier.version)?.oliphaunt;
+  const requested =
+    test.sdk?.product === 'oliphaunt-js'
+      ? test.extensions.map(({ sqlName }) => sqlName)
+      : metadata?.liboliphauntVersion && (metadata.extensionContract || metadata.targetPackageNames)
+        ? metadata.members
+        : [];
+  if (!requested?.length) return [];
+  const visited = new Set(requested);
+  const dependencies = new Map();
+  for (const sqlName of visited) {
+    for (const dependency of extensionPublicDependencySqlNames(sqlName)) {
+      if (visited.has(dependency)) continue;
+      visited.add(dependency);
+      const product = extensionReleaseProduct(extensionProductForSqlName(dependency), 'native');
+      const facade = (row) =>
+        row.product === product &&
+        row.ecosystem === 'npm' &&
+        row.role === 'facade' &&
+        row.target === null;
+      const provider = lock.carriers.find(facade) ?? loadPublicationCatalog().carriers.find(facade);
+      if (!provider) throw new Error(`no native npm provider for ${dependency}`);
+      const { name, version } = provider;
+      if (!dependencies.has(name)) dependencies.set(name, { name, version, members: [] });
+      dependencies.get(name).members.push(dependency);
+    }
+  }
+  return [...dependencies.values()];
+}
+
+function installedNativeExtension(directory, installed, target, version) {
+  const metadata = installed.oliphaunt;
   const leafName = metadata.targetPackageNames?.[target] ?? installed.name;
   const leafRoot = path.join(directory, 'node_modules', leafName);
   const leaf = json(path.join(leafRoot, 'package.json'));
-  if (leaf.oliphaunt?.liboliphauntVersion !== metadata.liboliphauntVersion)
+  if (
+    leaf.name !== leafName ||
+    leaf.version !== installed.version ||
+    leaf.oliphaunt?.product !== metadata.product ||
+    leaf.oliphaunt.target !== target ||
+    metadata.liboliphauntVersion !== version ||
+    leaf.oliphaunt.liboliphauntVersion !== version
+  )
     throw new Error('extension facade selected a different host contract');
   const contract = json(path.join(leafRoot, leaf.oliphaunt.extensionContract));
   if (
+    contract.schema !== 'oliphaunt-npm-extension-contract-v1' ||
+    contract.family !== 'native' ||
     contract.product !== metadata.product ||
     contract.version !== installed.version ||
     contract.target !== target ||
     !contract.members?.length
   )
     throw new Error('installed extension contract differs from the requested package');
+  // The v1 contract owns the member inventory. The host pin belongs to
+  // the package and must match each member's declared runtime owner.
+  const { compatibility, sqlNames } = extensionMetadata(contract.product);
+  const expected = new Set(sqlNames);
+  if (
+    compatibility.nativeRuntimeProduct !== 'liboliphaunt-native' ||
+    compatibility.nativeRuntimeVersion !== version ||
+    contract.members.length !== expected.size
+  )
+    throw new Error('extension inventory or runtime differs from the declared product');
   for (const member of contract.members) {
     if (
-      member.nativeRuntimeProduct !== 'liboliphaunt-native' ||
-      member.nativeRuntimeVersion !== metadata.liboliphauntVersion
+      !expected.delete(member.sqlName) ||
+      (Object.hasOwn(member, 'nativeRuntimeProduct') &&
+        member.nativeRuntimeProduct !== compatibility.nativeRuntimeProduct) ||
+      (Object.hasOwn(member, 'nativeRuntimeVersion') && member.nativeRuntimeVersion !== version)
     )
       throw new Error('extension member targets a different public host');
   }
+  return { leafRoot, leaf, contract };
+}
+
+async function nativePackageConsumer(test, installed, lock, directory, environment, dependencies) {
+  const metadata = installed.oliphaunt ?? {};
+  if (!metadata.product?.startsWith('oliphaunt-extension-') || !metadata.liboliphauntVersion)
+    return;
+  const target = test.target;
   const version = metadata.liboliphauntVersion;
+  const primary = installedNativeExtension(directory, installed, target, version);
+  const { leaf, contract } = primary;
   const suffix = target === 'windows-x64-msvc' ? 'zip' : 'tar.gz';
   const name = `liboliphaunt-${version}-${target}.${suffix}`;
   const archive = path.join(directory, name);
@@ -489,7 +556,29 @@ async function nativePackageConsumer(test, installed, lock, directory, environme
   const prefix = headers[0].slice(0, -'include/oliphaunt.h'.length).replace(/\/$/u, '');
   const host = path.join(directory, 'native-host');
   extractPortableArchiveTree(archive, host, prefix || undefined);
-  for (const member of contract.members) {
+  for (const dependency of dependencies) {
+    const facade = json(path.join(directory, 'node_modules', dependency.name, 'package.json'));
+    const provider = installedNativeExtension(directory, facade, target, version);
+    stageNativeMembers(host, provider, dependency.members);
+  }
+  stageNativeMembers(host, primary);
+  await executeNativeArchive(test, host, directory, environment, contract.members);
+  writeJson(path.join(directory, 'native-resolution.json'), {
+    requested: `${installed.name}@${installed.version}`,
+    leaf: `${leaf.name}@${leaf.version}`,
+    contract,
+    host: { url, sha256: createHash('sha256').update(readFileSync(archive)).digest('hex') },
+  });
+}
+
+function stageNativeMembers(
+  host,
+  { leafRoot, leaf, contract },
+  names = contract.members.map((member) => member.sqlName),
+) {
+  for (const name of names) {
+    const member = contract.members.find((candidate) => candidate.sqlName === name);
+    if (!member) throw new Error(`missing installed extension member ${name}`);
     const runtime =
       leaf.oliphaunt.memberRuntimeRelativePaths?.[member.sqlName] ??
       leaf.oliphaunt.runtimeRelativePath;
@@ -501,31 +590,16 @@ async function nativePackageConsumer(test, installed, lock, directory, environme
     if (modules)
       cpSync(path.join(leafRoot, modules), path.join(host, 'lib/modules'), { recursive: true });
   }
-  const sql =
-    contract.members
-      .filter((member) => member.createsExtension)
-      .map((member) => `CREATE EXTENSION "${member.sqlName.replaceAll('"', '""')}" CASCADE;`)
-      .join('\n') + '\nSELECT 42;';
-  const preloads = [
-    ...new Set(contract.members.flatMap((member) => member.sharedPreloadLibraries ?? [])),
-  ];
-  await executeNativeArchive(test, host, directory, environment, sql, preloads);
-  writeJson(path.join(directory, 'native-resolution.json'), {
-    requested: `${installed.name}@${installed.version}`,
-    leaf: `${leaf.name}@${leaf.version}`,
-    contract,
-    host: { url, sha256: createHash('sha256').update(readFileSync(archive)).digest('hex') },
-  });
 }
 
-async function executeNativeArchive(
-  test,
-  host,
-  directory,
-  environment,
-  sql = 'SELECT 42;',
-  preloads = [],
-) {
+async function executeNativeArchive(test, host, directory, environment, members = []) {
+  const sql = [
+    ...members
+      .filter((member) => member.createsExtension)
+      .map((member) => `CREATE EXTENSION "${member.sqlName.replaceAll('"', '""')}" CASCADE;`),
+    'SELECT 42;',
+  ].join('\n');
+  const preloads = [...new Set(members.flatMap((member) => member.sharedPreloadLibraries ?? []))];
   const target = test.archiveTarget ?? test.target;
   const executable = path.join(directory, process.platform === 'win32' ? 'consume.exe' : 'consume');
   const fixture = path.join(ROOT, 'src/native/runtime/smoke/frozen-consumer.c');
@@ -565,7 +639,9 @@ async function executeNativeArchive(
   await command(compiler, directory, environment, path.join(directory, 'compile-c.log'));
   if (target === 'macos-x64') return;
   const runtime = path.join(host, 'runtime');
-  const pgdata = path.join(directory, 'pgdata');
+  const databaseRoot = path.join(directory, 'database');
+  mkdirSync(databaseRoot, { mode: 0o700 });
+  const pgdata = path.join(databaseRoot, 'pgdata');
   const runEnvironment = {
     ...environment,
     PATH: [path.join(host, 'bin'), path.join(runtime, 'bin'), environment.PATH].join(
@@ -585,6 +661,9 @@ async function executeNativeArchive(
         }
       : {}),
   };
+  // The standalone C archive uses the standard catalog. Match the native C
+  // smoke test without consulting the runner's locales or optional ICU data.
+  delete runEnvironment.ICU_DATA;
   await command(
     [
       path.join(runtime, 'bin', process.platform === 'win32' ? 'initdb.exe' : 'initdb'),
@@ -592,12 +671,29 @@ async function executeNativeArchive(
       pgdata,
       '-U',
       'postgres',
-      '--no-locale',
+      '--locale-provider=libc',
+      '--locale=C',
       '--encoding=UTF8',
     ],
     directory,
-    runEnvironment,
+    {
+      ...runEnvironment,
+      OLIPHAUNT_INTERNAL_SKIP_SYSTEM_COLLATION_DISCOVERY: '1',
+      OLIPHAUNT_INTERNAL_SKIP_ICU_DISCOVERY: '1',
+    },
     path.join(directory, 'initdb.log'),
+  );
+  // oliphaunt_init opens the pgdata child of an already prepared managed root.
+  await command(
+    [
+      process.execPath,
+      path.join(ROOT, 'src/native/runtime/tools/native-smoke-data.mts'),
+      'managed-root',
+      databaseRoot,
+    ],
+    directory,
+    environment,
+    path.join(directory, 'managed-root.log'),
   );
   await command(
     [executable, pgdata, runtime, sql, `shared_preload_libraries=${preloads.join(',')}`],
@@ -607,11 +703,78 @@ async function executeNativeArchive(
   );
 }
 
+function installNativeBundle(artifact, lock, host, directory) {
+  const entries = readPortableArchiveEntries(path.join(ROOT, artifact.path));
+  const prefix = artifact.name.replace(/\.tar\.gz$/u, '');
+  const bundle = JSON.parse(
+    Buffer.from(entries.get(`${prefix}/bundle-manifest.json`).data()).toString('utf8'),
+  );
+  const manifests = lock.productArtifacts
+    .filter((file) => file.product === artifact.product && file.kind === 'manifest-json')
+    .map((file) => ({ file, manifest: json(path.join(ROOT, file.path)) }))
+    .filter(
+      ({ manifest }) =>
+        manifest.product === bundle.product &&
+        manifest.version === bundle.version &&
+        manifest.family === bundle.family,
+    );
+  if (manifests.length !== 1) throw new Error(`expected one release manifest for ${artifact.name}`);
+  const [{ file, manifest }] = manifests;
+  const owner = lock.products.find((product) => product.id === artifact.product);
+  if (
+    bundle.schema !== 'oliphaunt-extension-bundle-v1' ||
+    bundle.family !== 'native' ||
+    bundle.target !== artifact.target ||
+    !owner ||
+    bundle.compatibility.nativeRuntimeProduct !== owner.id ||
+    bundle.compatibility.nativeRuntimeVersion !== owner.version ||
+    manifest.compatibility.nativeRuntimeProduct !== owner.id ||
+    manifest.compatibility.nativeRuntimeVersion !== owner.version ||
+    !bundle.members?.length ||
+    bundle.members.length !== manifest.extensions.length
+  )
+    throw new Error('native extension bundle does not match its release manifest and host');
+  for (const [index, member] of manifest.extensions.entries()) {
+    const payload = bundle.members.find(
+      (row) => row.sqlName === member.sqlName && row.kind === 'runtime',
+    );
+    if (!payload) throw new Error(`native bundle omits ${member.sqlName}`);
+    const bytes = entries.get(`${prefix}/${payload.path}`)?.data();
+    if (
+      !bytes ||
+      bytes.length !== payload.bytes ||
+      createHash('sha256').update(bytes).digest('hex') !== payload.sha256
+    )
+      throw new Error(`invalid frozen runtime for ${member.sqlName}`);
+    const archive = path.join(directory, `member-${index}.tar.gz`);
+    const runtime = path.join(directory, `member-${index}`);
+    writeFileSync(archive, bytes);
+    extractPortableArchiveTree(archive, runtime, 'files');
+    cpSync(runtime, path.join(host, 'runtime'), { recursive: true });
+    const modules = path.join(runtime, 'lib/modules');
+    if (existsSync(modules)) cpSync(modules, path.join(host, 'lib/modules'), { recursive: true });
+  }
+  return { file, members: manifest.extensions };
+}
+
 async function nativeArchiveConsumer(test, lock, directory, environment) {
   const artifact = lock.productArtifacts.find(
     (artifact) => artifact.id === test.artifactId && artifact.product === test.product,
   );
-  const archive = path.join(ROOT, artifact.path);
+  // Contrib archives belong to the native release but contain nested extension
+  // runtimes. Install them on the exact host and run their declared SQL.
+  const bundle = artifact.kind === 'extension-bundle';
+  const hosts = bundle
+    ? lock.productArtifacts.filter(
+        (row) =>
+          row.product === artifact.product &&
+          row.kind === 'native-runtime' &&
+          row.target === artifact.target,
+      )
+    : [artifact];
+  if (hosts.length !== 1) throw new Error(`expected one native host for ${artifact.name}`);
+  const [runtime] = hosts;
+  const archive = path.join(ROOT, runtime.path);
   const entries = readPortableArchiveEntries(archive);
   const header = [...entries.keys()].filter((name) => name.endsWith('include/oliphaunt.h'));
   if (header.length !== 1) throw new Error('native C consumer requires the frozen public header');
@@ -621,22 +784,22 @@ async function nativeArchiveConsumer(test, lock, directory, environment) {
     host,
     header[0].slice(0, -'include/oliphaunt.h'.length).replace(/\/$/u, ''),
   );
-  await executeNativeArchive(test, host, directory, environment);
-  const resolution = {
-    artifact: artifact.name,
-    sha256: artifact.sha256,
-    archiveTarget: artifact.target,
-  };
+  const installed = bundle ? installNativeBundle(artifact, lock, host, directory) : undefined;
+  await executeNativeArchive(test, host, directory, environment, installed?.members);
+  const inputs = installed ? [artifact, runtime, installed.file] : [artifact];
+  const resolution = inputs.map(({ name, sha256, target }) => ({
+    artifact: name,
+    sha256,
+    archiveTarget: target,
+  }));
   writeJson(path.join(directory, 'resolution.json'), resolution);
   return {
     resolutionDigest: consumerDigest(resolution),
-    resolvedInputs: [
-      {
-        identity: artifact.name,
-        source: 'frozen-native-c-archive',
-        integrity: `sha256:${artifact.sha256}`,
-      },
-    ],
+    resolvedInputs: inputs.map(({ name, sha256 }) => ({
+      identity: name,
+      source: 'frozen-native-c-archive',
+      integrity: `sha256:${sha256}`,
+    })),
     toolchain: await command(
       process.platform === 'win32' ? ['cmd', '/c', 'cl /? 2>&1'] : ['cc', '--version'],
       directory,
@@ -729,6 +892,7 @@ async function npmConsumer(
   environment,
   { installed = false, repository } = {},
 ) {
+  const dependencies = nativeDependencyPackages(test, carrier, registry, lock);
   const mobile = carrier.product === 'oliphaunt-react-native';
   const peers = mobile
     ? json(path.join(ROOT, 'src/examples/native/react-native-expo/package.json')).dependencies
@@ -745,6 +909,7 @@ async function npmConsumer(
         ...(mobile
           ? Object.fromEntries(['expo', 'react', 'react-native'].map((name) => [name, peers[name]]))
           : {}),
+        ...Object.fromEntries(dependencies.map(({ name, version }) => [name, version])),
         [carrier.name]: carrier.version,
         ...(test.sdk ? { [test.sdk.name]: test.sdk.version } : {}),
         ...Object.fromEntries((test.extensions ?? []).map(({ name, version }) => [name, version])),
@@ -829,9 +994,11 @@ async function npmConsumer(
     manifest.oliphaunt?.liboliphauntVersion &&
     (manifest.oliphaunt.targetPackageNames || manifest.oliphaunt.extensionContract)
   )
-    await nativePackageConsumer(test, manifest, lock, directory, environment);
+    await nativePackageConsumer(test, manifest, lock, directory, environment, dependencies);
   const resolution = json(path.join(directory, 'package-lock.json'));
-  for (const { name, version } of [test.sdk, ...(test.extensions ?? [])].filter(Boolean)) {
+  for (const { name, version } of [test.sdk, ...(test.extensions ?? []), ...dependencies].filter(
+    Boolean,
+  )) {
     const input = resolution.packages?.[`node_modules/${name}`];
     const integrity = registry.integrityFor(name, version);
     if (
