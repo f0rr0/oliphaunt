@@ -1,7 +1,7 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'bun:test';
 import { syncDirectoryTree, syncRuntimeDirectoryTree } from '../native/filesystem-durability.js';
 
 describe('filesystem durability', () => {
@@ -9,6 +9,19 @@ describe('filesystem durability', () => {
 
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  });
+
+  it('flushes regular files in both staging trees without truncating their contents', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'oliphaunt-sync-'));
+    roots.push(root);
+    const file = join(root, 'data');
+    const payload = Buffer.from([0, 42, 0xff]);
+    await writeFile(file, payload);
+
+    await syncRuntimeDirectoryTree(root);
+    expect(await readFile(file)).toEqual(payload);
+    await syncDirectoryTree(root);
+    expect(await readFile(file)).toEqual(payload);
   });
 
   it.if(process.platform !== 'win32')(

@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { packageContribNativeCarriers } from '../../../extensions/artifacts/packages/tools/package-carriers.mts';
 import { buildMavenArtifactManifest } from '../../../../tools/packaging/build-maven-artifact-manifest.mts';
 import { stageMavenArtifactManifest } from '../../../../tools/packaging/maven-artifact-staging.mts';
 import { validateCargoArtifactPackages } from '../../../../tools/packaging/native-cargo-payload.mts';
@@ -18,6 +17,7 @@ import {
   stageWindowsVcRuntimeMembers,
   TOOL,
   validatePackedNpmPackage,
+  walkFiles,
 } from '../../../../tools/packaging/release-carrier.mts';
 import {
   assertReleaseNoticesInArchive,
@@ -34,6 +34,7 @@ import {
   ROOT,
   registryPackageRows,
 } from '../../../../tools/release/release-artifact-targets.mts';
+import { packageContribNativeCarriers } from '../../../extensions/artifacts/packages/tools/package-carriers.mts';
 import { checkLiboliphauntReleaseAssets } from './check-release-assets.mts';
 import {
   requiredCoreRuntimePaths,
@@ -147,22 +148,31 @@ function stageLiboliphauntNpmPayloads(
     });
     stageReleaseNotices(stage, { profile: 'native-runtime' });
     const archive = path.join(assetDir, target.asset.replaceAll('{version}', version));
-    extractReleaseArchiveFile(archive, libraryRelativePath, path.join(stage, libraryRelativePath));
     extractPortableArchiveTree(archive, path.join(stage, 'lib/modules'), 'lib/modules');
     extractPortableArchiveTree(archive, path.join(stage, 'runtime'), 'runtime');
-    const vcRuntimeMembers = [
-      ...stageWindowsVcRuntimeMembers(archive, stage, target.target, 'bin', {
-        profile: 'provider',
-      }),
-      ...stageWindowsVcRuntimeMembers(archive, stage, target.target, 'runtime/bin', {
-        alreadyExtracted: true,
-        profile: 'provider',
-      }),
-    ];
+    const windowsMembers = [];
+    if (target.target === 'windows-x64-msvc') {
+      // The Windows loader resolves private imports beside oliphaunt.dll.
+      // Keep the complete qualified bin tree and validate both VC receipts.
+      const bin = path.join(stage, 'bin');
+      extractPortableArchiveTree(archive, bin, 'bin');
+      const options = { alreadyExtracted: true, profile: 'provider' };
+      stageWindowsVcRuntimeMembers(archive, stage, target.target, 'bin', options);
+      windowsMembers.push(
+        ...walkFiles(bin).map((file) => path.relative(stage, file).split(path.sep).join('/')),
+        ...stageWindowsVcRuntimeMembers(archive, stage, target.target, 'runtime/bin', options),
+      );
+    } else {
+      extractReleaseArchiveFile(
+        archive,
+        libraryRelativePath,
+        path.join(stage, libraryRelativePath),
+      );
+    }
     ensureNativeToolsAbsentFromRuntime(stage, target.target);
     validatePayload(stage, target.target, { toolSet: 'runtime' });
     assertReleaseNoticesInDirectory(stage, { profile: 'native-runtime' });
-    stages.set(packageName, { stage, vcRuntimeMembers });
+    stages.set(packageName, { stage, windowsMembers });
   }
   return stages;
 }
@@ -185,7 +195,9 @@ export function liboliphauntNpmTarballs(version, options = {}) {
       ...embeddedCoreModuleMembers(target.target, 'package/lib/modules'),
       ...runtimeMembers,
       ...coreRuntimeMembers,
-      ...payload.vcRuntimeMembers.map((member) => `package/${member}`),
+      ...payload.windowsMembers
+        .filter((member) => member !== libraryRelativePath)
+        .map((member) => `package/${member}`),
       ...releaseNoticeRows({ profile: 'native-runtime' }).map((row) => `package/${row.member}`),
     ];
     const tarball = packStagedNpmCarrier(payload.stage);

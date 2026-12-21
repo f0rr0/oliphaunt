@@ -1,0 +1,21 @@
+Subject: [PATCH] liboliphaunt: leave child notifications with the host
+
+PostgresMain resets SIGCHLD for standalone backends. In an embedded backend
+the disposition belongs to the host process. Resetting it breaks event
+loops that installed a handler before opening the database, leaving even
+unrelated children unreaped. Keep the host handler live throughout startup
+and shutdown, including calls from extensions.
+
+--- a/src/port/pqsignal.c
++++ b/src/port/pqsignal.c
+@@ -163,6 +163,10 @@ pqsignal(int signo, pqsigfunc func)
+ #if defined(OLIPHAUNT_EMBEDDED) && !defined(FRONTEND)
+ 	if (signo == SIGUSR1)
+ 		return;
++#ifdef SIGCHLD
++	if (signo == SIGCHLD)
++		return;
++#endif
+ #endif
+ 
+ 	if (func != SIG_IGN && func != SIG_DFL)
