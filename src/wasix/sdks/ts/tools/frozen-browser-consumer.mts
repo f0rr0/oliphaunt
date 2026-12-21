@@ -22,10 +22,44 @@ const state = document.documentElement.dataset;
 state.frozenState = 'running';
 (async () => {
   const answers: (string | null)[] = [];
-  for (const Oliphaunt of [Default, Worker]) {
-    const db = await Oliphaunt.open({ extensions: [${packages.map((_, index) => `extension${index}`).join(',')}] });
+  const requested = [${packages.map(({ sqlName }, index) => `{ extension: extension${index}, sqlName: ${JSON.stringify(sqlName)} }`).join(',')}];
+  async function expectRejection(Oliphaunt, inputs, matches) {
+    let db;
     try {
-      await checkExtensions(db, ${JSON.stringify(packages.map(({ sqlName }) => sqlName))});
+      db = await Oliphaunt.open({ extensions: inputs.map(item => item.extension) });
+    } catch (error) {
+      if (matches(error)) return;
+      throw error;
+    }
+    await db.close();
+    throw new Error('Browser accepted an unsupported extension configuration');
+  }
+  // Both browser entrypoints reject shared-memory extensions. Check every
+  // such package independently, including requirements of its dependencies.
+  const worker = [];
+  const direct = [];
+  for (const item of requested) {
+    const shared = item.extension.carriers.filter(c => c.install.lifecycle.sharedMemoryRequired);
+    const oversized = item.extension.carriers.some(c =>
+      c.install.nativeModules.some(module => module.size > 8 * 1024 * 1024));
+    if (shared.length) {
+      const requiresSharedMemory = error => shared.some(c =>
+        error.message.includes("'" + c.sqlName + "' requires shared-memory behavior"));
+      await expectRejection(Worker, [item], requiresSharedMemory);
+      if (!oversized) await expectRejection(Default, [item], requiresSharedMemory);
+    } else {
+      worker.push(item);
+      if (!oversized) direct.push(item);
+    }
+    // Chromium limits synchronous WebAssembly compilation on the main thread.
+    if (oversized) await expectRejection(Default, [item], error =>
+      error instanceof TypeError && error.message.includes('larger than 8 MiB') &&
+      error.message.includes('@oliphaunt/wasix-ts/worker'));
+  }
+  for (const [Oliphaunt, inputs] of [[Default, direct], [Worker, worker]] as const) {
+    const db = await Oliphaunt.open({ extensions: inputs.map(item => item.extension) });
+    try {
+      await checkExtensions(db, inputs.map(item => item.sqlName));
       answers.push((await db.queryRaw('SELECT 42::int AS answer')).getText(0, 'answer'));
     }
     finally { await db.close(); }

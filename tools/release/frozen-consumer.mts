@@ -1085,7 +1085,7 @@ async function cargoConsumer(test, carrier, lock, directory, config, environment
     fixture = `use ${carrier.name.replaceAll('-', '_')}::Oliphaunt;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ${carrier.name === 'oliphaunt' ? 'oliphaunt::register_build_resources!();' : ''}
+    ${carrier.name === 'oliphaunt' ? 'oliphaunt::register_build_resources!()?;' : ''}
     let mut db = Oliphaunt::open()?;
     let result = db.sql("SELECT 42::int4 AS answer").query()?;
     let answer: i32 = result.rows()[0].try_get("answer")?;
@@ -1285,9 +1285,39 @@ async function reactNativeConsumer(test, installed, lock, directory, environment
   );
   if (platform === 'android') {
     const init = path.join(directory, 'repositories.gradle');
+    const frozen = frozenMavenRepositoryDeclaration(lock, repository);
+    // Registering the frozen repository removes Gradle's implicit Plugin Portal
+    // in Expo's included builds. Preserve their default before adding the filter.
     writeFileSync(
       init,
-      `settingsEvaluated { settings -> settings.pluginManagement.repositories { ${frozenMavenRepositoryDeclaration(lock, repository)} } }\nallprojects { repositories { ${frozenMavenRepositoryDeclaration(lock, repository)} } }\ngradle.projectsEvaluated { gradle.rootProject.tasks.register('frozenConsumerResolution') { doLast { def rows = gradle.rootProject.allprojects.collectMany { p -> p.configurations.findAll { it.canBeResolved && (it.name in ['debugCompileClasspath', 'debugRuntimeClasspath'] || it.name.startsWith('oliphauntAndroid')) }.collectMany { c -> c.resolvedConfiguration.resolvedArtifacts.collect { a -> [identity: a.moduleVersion.id.toString(), path: a.file.absolutePath] } } }; new File(${JSON.stringify(path.join(directory, 'android-resolution.json'))}).text = groovy.json.JsonOutput.toJson(rows) } } }\n`,
+      `settingsEvaluated { settings ->
+  def plugins = settings.pluginManagement.repositories
+  if (plugins.isEmpty()) plugins.gradlePluginPortal()
+  settings.pluginManagement.repositories { ${frozen} }
+}
+allprojects { repositories { ${frozen} } }
+gradle.projectsEvaluated {
+  gradle.rootProject.tasks.register('frozenConsumerResolution') {
+    doLast {
+      def rows = gradle.rootProject.allprojects.collectMany { p ->
+        p.configurations.findAll { c ->
+          c.canBeResolved && (c.name in ['debugCompileClasspath', 'debugRuntimeClasspath'] ||
+            c.name.startsWith('oliphauntAndroid'))
+        }.collectMany { c ->
+          // Inspect external modules. Expo projects expose multiple Android
+          // artifact variants that only the app build can select.
+          c.incoming.artifactView {
+            componentFilter { id -> id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+          }.artifacts.artifacts.collect { a ->
+            def id = a.id.componentIdentifier
+            [identity: [id.group, id.module, id.version].join(':'), path: a.file.absolutePath]
+          }
+        }
+      }
+      new File(${JSON.stringify(path.join(directory, 'android-resolution.json'))}).text = groovy.json.JsonOutput.toJson(rows.unique())
+    }
+  }
+}\n`,
     );
     await command(
       [
@@ -1341,6 +1371,10 @@ async function reactNativeConsumer(test, installed, lock, directory, environment
         'iphonesimulator',
         '-destination',
         'generic/platform=iOS Simulator',
+        // Match the macOS ARM64 consumer and the shipped simulator slice.
+        // A generic destination otherwise requests an Intel slice as well.
+        'ONLY_ACTIVE_ARCH=YES',
+        'ARCHS=arm64',
         '-derivedDataPath',
         path.join(directory, 'derived-data'),
         'CODE_SIGNING_ALLOWED=NO',

@@ -462,12 +462,12 @@ async function testDenoNativeBindingUsesSeparateModuleDirectoryWithoutAmbientMut
     await fsMkdir(embeddedModules, { recursive: true });
     await writeFile(join(runtime, 'share/postgresql/extension/hstore.control'), 'extension');
     await writeFile(join(runtime, 'share/postgresql/extension/hstore--1.0.sql'), 'install');
-    await writeFile(join(runtime, 'lib/postgresql/hstore.so'), 'subprocess hstore');
-    await writeFile(join(runtime, 'lib/postgresql/dict_snowball.so'), 'subprocess dict_snowball');
-    await writeFile(join(runtime, 'lib/postgresql/plpgsql.so'), 'subprocess plpgsql');
-    await writeFile(join(embeddedModules, 'hstore.so'), 'embedded hstore');
-    await writeFile(join(embeddedModules, 'dict_snowball.so'), 'embedded dict_snowball');
-    await writeFile(join(embeddedModules, 'plpgsql.so'), 'embedded plpgsql');
+    const target = liboliphauntPackageTarget(process.platform, process.arch);
+    const suffix = nativeModuleSuffixForTarget(target.id);
+    for (const module of ['hstore', 'dict_snowball', 'plpgsql']) {
+      await writeFile(join(runtime, 'lib/postgresql', module + suffix), `subprocess ${module}`);
+      await writeFile(join(embeddedModules, module + suffix), `embedded ${module}`);
+    }
 
     const deno = fsBackedDenoRuntime(root) as Record<string, unknown>;
     (globalThis as { Deno?: unknown }).Deno = {

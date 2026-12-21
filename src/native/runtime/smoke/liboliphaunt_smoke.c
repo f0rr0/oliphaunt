@@ -33,6 +33,7 @@
 #else
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -2742,6 +2743,21 @@ static int verify_backup_restore_contract(OliphauntHandle *db, const char *pgdat
     return 0;
 }
 
+#ifndef _WIN32
+static void host_child_handler(int signo) {
+    (void) signo;
+}
+
+static int check_host_child_handler(void) {
+    struct sigaction current;
+    if (sigaction(SIGCHLD, NULL, &current) != 0 || current.sa_handler != host_child_handler) {
+        fprintf(stderr, "embedded backend replaced host SIGCHLD handler\n");
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 static int run_cycle(const char *pgdata, const char *runtime_dir) {
     static const char *const startup_args[] = {
         "-c",
@@ -2764,6 +2780,12 @@ static int run_cycle(const char *pgdata, const char *runtime_dir) {
         fprintf(stderr, "oliphaunt_init failed: %s\n", last_error_message(db));
         return 1;
     }
+#ifndef _WIN32
+    if (check_host_child_handler() != 0) {
+        oliphaunt_close(db);
+        return 1;
+    }
+#endif
     uint64_t first_generation = oliphaunt_logical_generation(db);
     if (first_generation == 0) {
         fprintf(stderr, "oliphaunt_init did not publish a non-zero logical generation\n");
@@ -3061,9 +3083,21 @@ int main(int argc, char **argv) {
     if (set_pgdata_env_for_smoke(host_pgdata) != 0) {
         return 1;
     }
+#ifndef _WIN32
+    struct sigaction host = {0};
+    host.sa_handler = host_child_handler;
+    sigemptyset(&host.sa_mask);
+    if (sigaction(SIGCHLD, &host, NULL) != 0) {
+        perror("install host SIGCHLD handler");
+        return 1;
+    }
+#endif
     if (run_cycle(argv[1], argv[2]) != 0) {
         return 1;
     }
+#ifndef _WIN32
+    if (check_host_child_handler() != 0) return 1;
+#endif
     if (expect_backend_env("oliphaunt_close", "PGDATA", host_pgdata) != 0 ||
         expect_backend_env("oliphaunt_close", "GDAL_DATA", host_gdal_data) != 0) {
         return 1;
