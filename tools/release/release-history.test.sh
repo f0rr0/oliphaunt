@@ -19,6 +19,7 @@ printf '%s' '{"blue":"1.0.0","red":"7.0.0"}' > .release-please-manifest.json
 git add .
 git commit -qm fixture
 git tag beta-v7.0.0
+git tag -a addon-v0.5.0 -m 'addon pinned by historical alpha'
 printf 8.0.0 > red/VERSION
 printf '%s' '{"blue":"1.0.0","red":"8.0.0"}' > .release-please-manifest.json
 git add .
@@ -35,6 +36,9 @@ printf 7.0.0 > red/PIN
 printf 0.6.0 > red/NEW_PIN
 git add .
 git commit -qm fixture
+git tag addon-v0.6.0
+git show-ref --tags --dereference > tag-refs
+git log --no-walk --tags --format='%H %P' > tag-commits
 cd "$source_root"
 bun tools/release/release-history.test.mts prepare "$repo"
 bash tools/release/with-product-history.sh "$repo" HEAD '' "$repo/graph.json" \

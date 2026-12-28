@@ -17,6 +17,7 @@ import {
   parseStableVersion as graphParseStableVersion,
   tagPrefixes as graphTagPrefixes,
   loadProducts,
+  productCompatibilityVersion,
   ROOT,
 } from './release-graph.mts';
 import { verifyReleaseAssets } from './verify_github_release_attestations.mts';
@@ -304,8 +305,24 @@ export function selectedDependencySatisfiesPin(
   return selected.has(dependency) && selectedVersion === pinnedVersion;
 }
 
+// Product history materializes each commit once. Staging new tags can remove
+// an older tag from the latest-tag set while an immutable SDK still pins it.
+// Resolve the exact tag in the same snapshot used for version validation.
+export function releaseCompatibilityReader(state, read = productCompatibilityVersion) {
+  return (product, source, prefix, { ref }) => {
+    if (ref === null) return read(product, source, prefix, { ref });
+    const commit = tagCommit(ref, state);
+    if (!commit) throw new Error(`${prefix}: missing compatibility commit for tag ${ref}`);
+    return read(product, source, prefix, { ref: commit });
+  };
+}
+
 async function validateReleaseDependencies(products, graph) {
-  validateReleaseConsumerCompatibility(products, { products: graph.products, prefix: TOOL });
+  validateReleaseConsumerCompatibility(products, {
+    products: graph.products,
+    prefix: TOOL,
+    readCompatibility: releaseCompatibilityReader(git),
+  });
   const selected = new Set(products);
   const entries = compatibilityVersionEntries(graph.products, {
     requireSourceProduct: true,
