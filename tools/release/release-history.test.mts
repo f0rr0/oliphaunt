@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { releaseCompatibilityReader } from './check_release_versions.mts';
+import { parseTagCommits, parseTagRefs } from './git-tag-state.mts';
 import { compatibilityVersionValue, productVersionTransitionStatus } from './release-graph.mts';
 import { historyCommit, historyFile, historyManifest } from './release-history.mts';
 
@@ -19,6 +21,7 @@ if (mode === 'prepare') {
   const graph = {
     products: {
       alpha,
+      addon: { path: 'addon', tag_prefix: 'addon-v', version: '0.6.0' },
       beta: {
         path: 'blue',
         tag_prefix: 'beta-v',
@@ -33,6 +36,21 @@ if (mode === 'prepare') {
   const root = repo;
   const config = JSON.parse(readFileSync(path.join(repo, 'graph.json'), 'utf8')).products.alpha;
   assert.equal(historyCommit(root, 'beta-v7.0.0'), historyCommit(root, 'refs/tags/beta-v7.0.0'));
+  // The staged addon tag is now latest. Only beta's direct pin keeps the
+  // earlier shared commit in the bounded history snapshot.
+  const tags = {
+    refs: parseTagRefs(readFileSync(path.join(repo, 'tag-refs'), 'utf8')),
+    commits: parseTagCommits(readFileSync(path.join(repo, 'tag-commits'), 'utf8')),
+  };
+  const read = releaseCompatibilityReader(tags, (_product, _source, _prefix, { ref }) =>
+    ref === null ? 'workspace' : historyFile(root, ref, 'blue/VERSION'),
+  );
+  const pin = (ref) => read('addon', 'beta', 'fixture', { ref });
+  const pinned = historyFile(root, 'alpha-v1.0.0', 'red/PIN');
+  assert.equal(pin('addon-v' + pinned), '7.0.0');
+  assert.equal(pin('addon-v0.6.0'), '8.0.0');
+  assert.equal(pin(null), 'workspace');
+  assert.throws(() => pin('addon-v0.4.0'), /missing compatibility commit/);
   assert.equal(historyFile(root, 'beta-v7.0.0', 'blue/VERSION'), '7.0.0');
   assert.equal(historyFile(root, 'alpha-v1.0.0', 'red/VERSION'), '1.0.0');
   assert.deepEqual(historyManifest(root, 'alpha-v1.0.0'), { red: '1.0.0', blue: '8.0.0' });
