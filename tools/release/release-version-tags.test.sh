@@ -29,6 +29,7 @@ mkdir src
 git mv extensions src/extensions
 git commit -qm 'move source under src'
 git tag liboliphaunt-native-v0.3.0
+cp "$source_root/tools/release/git-tag-snapshot.sh" tools/release/
 cp "$source_root/tools/release/with-release-tags.sh" tools/release/
 cp "$source_root/tools/release/with-product-history.sh" tools/release/
 cp "$source_root/tools/release/check-release-versions.sh" check.sh

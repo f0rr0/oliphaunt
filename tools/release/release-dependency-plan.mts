@@ -32,18 +32,41 @@ export function buildBoundCompatibilityProducts(products) {
 
 // When a wrapper installs both an SDK and its host, the SDK owns the host choice.
 function hostProvider(products, consumer, runtime) {
-  return Object.values(products[consumer].compatibility_versions ?? {}).find(
-    ({ source_product }) => products[source_product]?.exact_extension_runtime === runtime,
-  )?.source_product;
+  const providers = new Set(
+    Object.values(products[consumer].compatibility_versions ?? {})
+      .map(({ source_product }) => source_product)
+      .filter((owner) => products[owner]?.exact_extension_runtime === runtime),
+  );
+  if (providers.size > 1)
+    throw new Error(
+      'ambiguous host providers for ' +
+        consumer +
+        ' -> ' +
+        runtime +
+        ': ' +
+        [...providers].sort().join(', '),
+    );
+  return providers.values().next().value;
+}
+
+function sdkDefault(products, consumer, producer) {
+  const sdk = products[consumer];
+  const dependency = products[producer];
+  if (sdk.kind !== 'sdk') return false;
+  // A platform adapter embedding this SDK's exact host is part of the
+  // extension installation, even when the adapter has its own version.
+  return (
+    sdk.exact_extension_runtime === producer ||
+    typeof dependency?.exact_extension_runtime === 'string' ||
+    (typeof sdk.exact_extension_runtime === 'string' &&
+      dependency?.embedded_payload_products?.includes(sdk.exact_extension_runtime) === true)
+  );
 }
 
 export function isDefaultExtensionRequirement(products, consumer, producer) {
-  if (hostProvider(products, consumer, producer)) return true;
   return (
-    products[consumer]?.kind === 'sdk' &&
-    (products[consumer].exact_extension_runtime === producer ||
-      typeof products[producer]?.exact_extension_runtime === 'string' ||
-      (consumer === 'oliphaunt-wasix-ts' && producer === 'oliphaunt-wasix-napi'))
+    hostProvider(products, consumer, producer) !== undefined ||
+    sdkDefault(products, consumer, producer)
   );
 }
 
@@ -57,31 +80,35 @@ export function releaseDependencyPlan(
   } = {},
 ) {
   const selected = new Set(selectedProducts);
-  return entries.map((entry) => {
-    const compiled =
-      selected.has(entry.product) && buildBound.get(entry.product)?.has(entry.sourceProduct);
+  const plan = entries.map((entry) => {
     const { product, sourceProduct } = entry;
-    if (compiled)
+    if (selected.has(product) && buildBound.get(product)?.has(sourceProduct))
       return { ...entry, version: products[sourceProduct].version, binding: 'compiled-input' };
 
     // A private protocol can change when both packages ship. Use the actual
     // candidate versions, without selecting any additional products.
     if (selected.has(product) && entry.publicSupport === false) {
       const sdk = hostProvider(products, product, sourceProduct);
-      if (sdk && selected.has(sdk)) {
-        const host = entries.find(
-          (link) => link.product === sdk && link.sourceProduct === sourceProduct,
-        );
-        if (!host) throw new Error('missing exact host requirement for ' + sdk);
-        return { ...entry, version: readValue(host), binding: 'sdk-host' };
-      }
-      if (
-        selected.has(sourceProduct) &&
-        !isDefaultExtensionRequirement(products, product, sourceProduct)
-      )
+      if (sdk && selected.has(sdk)) return { ...entry, binding: 'sdk-host', sdk };
+      if (!sdk && selected.has(sourceProduct) && !sdkDefault(products, product, sourceProduct))
         return { ...entry, version: products[sourceProduct].version, binding: 'co-released' };
     }
     return { ...entry, version: readValue(entry), binding: 'declared-requirement' };
+  });
+
+  // Resolve the SDK first, independent of declaration order. Multiple files
+  // can represent one requirement, but must agree on its final value.
+  return plan.map((edge) => {
+    if (edge.binding !== 'sdk-host') return edge;
+    const { sdk, ...requirement } = edge;
+    const versions = new Set(
+      plan
+        .filter((link) => link.product === sdk && link.sourceProduct === edge.sourceProduct)
+        .map((link) => link.version),
+    );
+    if (versions.size !== 1 || versions.has(undefined))
+      throw new Error('missing or ambiguous exact host requirement for ' + sdk);
+    return { ...requirement, version: versions.values().next().value };
   });
 }
 

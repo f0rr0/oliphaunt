@@ -59,6 +59,30 @@ test('private dependencies advance only when both products ship and wrappers fol
   expect(versions(...Object.keys(products))).toEqual(['0.3.0', '0.4.1', '0.4.0', '0.4.1']);
 });
 
+test('host projection is ordered by ownership, including a compiled SDK and its embedded adapter', () => {
+  const products = {
+    sdk: { kind: 'sdk', exact_extension_runtime: 'host' },
+    adapter: { kind: 'runtime', version: '0.2.0', embedded_payload_products: ['host'] },
+    wrapper: { compatibility_versions: { sdk: { source_product: 'sdk' } } },
+    host: { version: '0.4.0' },
+  };
+  const entries = [
+    ['wrapper', 'host'],
+    ['sdk', 'adapter'],
+    ['sdk', 'host'],
+  ].map(([product, sourceProduct]) => ({ product, sourceProduct, publicSupport: false }));
+  const plan = () =>
+    releaseDependencyPlan(products, Object.keys(products), {
+      entries,
+      buildBound: new Map([['sdk', new Set(['host'])]]),
+      readValue: () => '0.1.0',
+    });
+  expect(plan().map(({ version }) => version)).toEqual(['0.4.0', '0.1.0', '0.4.0']);
+  products.other = products.sdk;
+  products.wrapper.compatibility_versions.other = { source_product: 'other' };
+  expect(plan).toThrow('ambiguous host providers');
+});
+
 test('support removal requires the configured pre-1.0 or stable breaking boundary', () => {
   const base = {
     product: 'extension',

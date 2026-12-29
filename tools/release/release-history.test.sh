@@ -43,7 +43,20 @@ git show-ref --tags --dereference > tag-refs
 git log --no-walk --tags --format='%H %P' > tag-commits
 cd "$source_root"
 bun tools/release/release-history.test.mts prepare "$repo"
-bash tools/release/with-product-history.sh "$repo" HEAD '' "$repo/graph.json" \
+# Move the latest lightweight tag immediately after inventory, before describe.
+FIXTURE_GIT="$(command -v git)"
+export FIXTURE_GIT
+mkdir "$repo/bin"
+cat > "$repo/bin/git" <<'SH'
+#!/usr/bin/env bash
+set -eu
+"$FIXTURE_GIT" "$@"
+if [[ "$1" == -C && "${3:-}" == show-ref && "${4:-}" == --tags ]]; then
+  "$FIXTURE_GIT" -C "$2" tag -f beta-v8.0.0 beta-v7.0.0 >/dev/null
+fi
+SH
+chmod +x "$repo/bin/git"
+PATH="$repo/bin:$PATH" bash tools/release/with-product-history.sh "$repo" HEAD '' "$repo/graph.json" \
   bash -ec 'git -C "$1" tag -f addon-v0.5.0 HEAD >/dev/null
     bun tools/release/release-history.test.mts assert "$1"' _ "$repo"
 echo 'Release history: actual directory swap preserves tagged component versions and pins'

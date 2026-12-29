@@ -8,7 +8,25 @@ trap 'rm -rf "$state"' EXIT
 export OLIPHAUNT_PRODUCT_HISTORY="$state"
 reader="$owner/release-history.mts"
 bash "$owner/../dev/bun.sh" "$owner/release-graph.mts" --history-inputs "$repo" "$graph"
-head="$(git -C "$repo" rev-parse --verify "$head_ref^{commit}")"
+# shellcheck source=tools/release/git-tag-snapshot.sh
+source "$owner/git-tag-snapshot.sh"
+snapshot_tags "$repo" "$state"
+resolve_commit() {
+  local ref="$1"
+  case "$ref" in
+    refs/tags/*) ;;
+    HEAD|refs/*) git -C "$repo" rev-parse --verify --quiet --end-of-options "$ref^{commit}"; return ;;
+    *)
+      if git --git-dir="$state/tags.git" show-ref --verify --quiet "refs/tags/$ref"; then
+        ref="refs/tags/$ref"
+      else
+        git -C "$repo" rev-parse --verify --quiet --end-of-options "$ref^{commit}"
+        return
+      fi ;;
+  esac
+  git --git-dir="$state/tags.git" rev-parse --verify --quiet --end-of-options "$ref^{commit}"
+}
+head="$(resolve_commit "$head_ref")"
 empty=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 printf '%s\0%s\0%s\0' "$repo" "$head_ref" "$head" > "$state/context"
 printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$head_ref" "$head" "$head" "$head" "$empty" "$empty" > "$state/refs"
@@ -17,7 +35,7 @@ mkdir -p "$state/changes"
 : > "$state/latest"
 record_ref() {
   local ref="$1" commit
-  commit="$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" || true)"
+  commit="$(resolve_commit "$ref" || true)"
   printf '%s\0%s\0' "$ref" "$commit" >> "$state/refs"
   if [[ -n "$commit" ]]; then
     printf '%s\0%s\0' "$commit" "$commit" >> "$state/refs"
@@ -42,15 +60,14 @@ record_diff() {
     git -C "$repo" diff --name-only -z "$commit...$head" -- > "$state/changes/$commit"
   fi
 }
-# A published consumer can point to a tag absent from every workspace pin.
-# Freeze the names now, but only read those historical trees on demand.
-git -C "$repo" show-ref --tags --dereference > "$state/tag-refs" || { status=$?; [[ "$status" == 1 ]] || exit "$status"; }
 record_diff "$empty"
 if [[ -n "$base_ref" && "$base_ref" != "$empty" ]]; then record_ref "$base_ref" diff; fi
 while IFS= read -r -d '' prefix; do
-  tag="$(git -C "$repo" describe --tags --abbrev=0 --match "${prefix}[0-9]*" "$head" 2>/dev/null || true)"
+  tag="$(git --git-dir="$state/tags.git" describe --tags --always --abbrev=0 --match "${prefix}[0-9]*" "$head")"
+  # --always returns an abbreviated object ID when no tag matches.
+  if [[ "$tag" != "$prefix"[0-9]* ]]; then tag=""; fi
   printf '%s\0%s\0' "$prefix" "$tag" >> "$state/latest"
-  if [[ -n "$tag" ]]; then record_ref "$tag" diff; fi
+  if [[ -n "$tag" ]]; then record_ref "refs/tags/$tag" diff; fi
 done < "$state/prefixes"
 while IFS= read -r -d '' ref; do record_ref "$ref"; done < "$state/current-tags"
 release="$(git -C "$repo" log -1 --format=%H '--grep=^chore(release): ' "$head" -- .release-please-manifest.json)"
