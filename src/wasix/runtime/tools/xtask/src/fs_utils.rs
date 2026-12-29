@@ -541,7 +541,11 @@ mod tests {
 
     #[test]
     fn overlay_preserves_core_sql_while_replace_removes_stale_files() {
-        let fixture = TestDirectory::new("extension-sql-overlay");
+        let fixture = TemporaryDirectory::new(
+            &std::env::temp_dir(),
+            "oliphaunt-xtask-extension-sql-overlay",
+        )
+        .unwrap();
         let source = fixture.0.join("raster");
         let destination = fixture.0.join("extension");
         fs::create_dir_all(source.join("nested")).unwrap();
