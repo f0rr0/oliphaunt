@@ -19,6 +19,8 @@ printf '%s' '{"blue":"1.0.0","red":"7.0.0"}' > .release-please-manifest.json
 git add .
 git commit -qm fixture
 git tag beta-v7.0.0
+# The transitive pin must not share a commit with any current or latest tag.
+git commit --allow-empty -qm 'publish historical addon'
 git tag -a addon-v0.5.0 -m 'addon pinned by historical alpha'
 printf 8.0.0 > red/VERSION
 printf '%s' '{"blue":"1.0.0","red":"8.0.0"}' > .release-please-manifest.json
@@ -42,7 +44,8 @@ git log --no-walk --tags --format='%H %P' > tag-commits
 cd "$source_root"
 bun tools/release/release-history.test.mts prepare "$repo"
 bash tools/release/with-product-history.sh "$repo" HEAD '' "$repo/graph.json" \
-  bun tools/release/release-history.test.mts assert "$repo"
+  bash -ec 'git -C "$1" tag -f addon-v0.5.0 HEAD >/dev/null
+    bun tools/release/release-history.test.mts assert "$1"' _ "$repo"
 echo 'Release history: actual directory swap preserves tagged component versions and pins'
 
 # Git's batch format is byte-counted, including NUL, non-UTF8 and empty blobs.

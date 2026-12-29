@@ -42,6 +42,9 @@ record_diff() {
     git -C "$repo" diff --name-only -z "$commit...$head" -- > "$state/changes/$commit"
   fi
 }
+# A published consumer can point to a tag absent from every workspace pin.
+# Freeze the names now, but only read those historical trees on demand.
+git -C "$repo" show-ref --tags --dereference > "$state/tag-refs" || { status=$?; [[ "$status" == 1 ]] || exit "$status"; }
 record_diff "$empty"
 if [[ -n "$base_ref" && "$base_ref" != "$empty" ]]; then record_ref "$base_ref" diff; fi
 while IFS= read -r -d '' prefix; do

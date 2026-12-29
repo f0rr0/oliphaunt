@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { parseTagRefs } from './git-tag-state.mts';
 
 function pairs(file) {
   const fields = readFileSync(file, 'utf8').split('\0');
@@ -24,11 +25,27 @@ function history(root) {
     throw new Error('product history belongs to another repository');
   return { directory, ref, commit };
 }
+function pinnedCommit(directory, ref) {
+  const tags = parseTagRefs(readFileSync(path.join(directory, 'tag-refs'), 'utf8'));
+  const prefixes = readInventory(path.join(directory, 'prefixes'));
+  for (const [name, sha] of tags) {
+    const tag = name.slice('refs/tags/'.length);
+    if (
+      !prefixes.some(
+        (prefix) => tag.startsWith(prefix) && /^\d+\.\d+\.\d+$/u.test(tag.slice(prefix.length)),
+      )
+    )
+      continue;
+    const commit = tags.get(name + '^{}') ?? sha;
+    if (ref === tag || ref === name || ref === commit) return commit;
+  }
+  throw new Error('product history does not include ref ' + ref);
+}
 export function historyCommit(root, ref, { check = true } = {}) {
   const { directory } = history(root);
   const refs = pairs(path.join(directory, 'refs'));
   const key = refs.has(ref) ? ref : `refs/tags/${ref}`;
-  if (!refs.has(key)) throw new Error('product history does not include ref ' + ref);
+  if (!refs.has(key)) return pinnedCommit(directory, ref);
   const commit = refs.get(key);
   if (!commit && check) throw new Error('could not resolve product ref ' + ref);
   return commit || null;
@@ -111,13 +128,22 @@ export function historyManifest(root, ref) {
 export function historyFile(root, ref, file) {
   safePath(file);
   const { directory } = history(root);
-  const stage = path.join(directory, 'trees', historyCommit(root, ref));
+  const commit = historyCommit(root, ref);
+  const stage = path.join(directory, 'trees', commit);
+  // A transitive pin has no eager tree. Read by frozen SHA, preserving the
+  // component mapping even when the package has since moved.
+  const lazy = !existsSync(path.join(stage, 'files'));
+  const blobs = path.join(stage, 'blobs');
+  if (lazy && !existsSync(path.join(blobs, 'release-please-config.json')))
+    snapshotBlobs(root, commit, ['release-please-config.json'], blobs);
   const mapped =
     file === 'release-please-config.json' || file === '.release-please-manifest.json'
       ? file
       : mappedPath(directory, stage, file);
   if (mapped === null) return null;
-  const location = path.join(stage, 'blobs', safePath(mapped));
+  const location = path.join(blobs, safePath(mapped));
+  if (lazy && !existsSync(location))
+    snapshotBlobs(root, commit, [mapped], blobs, { optional: true });
   if (mapped !== file && !existsSync(location))
     throw new Error(`missing historical product file ${mapped} (current path ${file})`);
   return existsSync(location) ? readFileSync(location, 'utf8') : null;
@@ -136,7 +162,7 @@ function readInventory(file) {
 
 // Preserve Git's exact blob bytes (including symlink text) without running
 // checkout filters, or starting git, dirname and mkdir for every file.
-function snapshotBlobs(repo, commit, paths, destination) {
+function snapshotBlobs(repo, commit, paths, destination, { optional = false } = {}) {
   const files = paths.map(safePath);
   if (!files.length) return;
   const result = Bun.spawnSync(['git', 'cat-file', '--batch', '-z', '--buffer'], {
@@ -154,6 +180,10 @@ function snapshotBlobs(repo, commit, paths, destination) {
     const newline = data.indexOf(10, offset);
     if (newline < 0) throw new Error(`missing Git response for ${commit}:${file}`);
     const header = data.toString('utf8', offset, newline);
+    if (optional && header === commit + ':' + file + ' missing') {
+      offset = newline + 1;
+      continue;
+    }
     const blob = /^[0-9a-f]+ blob ([0-9]+)$/u.exec(header);
     if (!blob) throw new Error(`invalid or missing historical blob ${commit}:${file}`);
     const end = newline + 1 + Number(blob[1]);
