@@ -167,7 +167,7 @@ fn serialize_aot_module(input: &Path, output: &Path) -> Result<()> {
         // Exercise the same no-compilation loader used by consumers.
         // SAFETY: both profiles were built here or verified against same-run
         // engine, guest and cache digests above.
-        unsafe { wasmer::Module::deserialize(&engine, paired.clone()) }
+        unsafe { wasmer::Module::deserialize(&store, paired.clone()) }
             .context("reload paired Windows CPU caches")?;
         println!("verified Windows native caches: SSE4.1 + CET for {digest}");
         paired
