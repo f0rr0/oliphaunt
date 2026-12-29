@@ -23,7 +23,7 @@ import {
 } from './broker-frames.js';
 import { type ByteStream, withStreamDeadline } from './byte-stream.js';
 import { authenticatePostgresStream } from './pgwire.js';
-import { BrokerExchangeClient, BrokerExchangeError } from './broker-exchange.js';
+import { BrokerExchangeClient, rawExchangeRecovered } from './broker-exchange.js';
 import { throwCollectedCloseFailures } from './close.js';
 import { createForgottenRuntimeHandleCleanup } from './forgotten-handle.js';
 import {
@@ -229,11 +229,7 @@ export class BrokerHandle {
         }
       });
     } catch (error) {
-      if (
-        (callbackFailure === undefined || !Object.is(error, callbackFailure.error)) &&
-        (!(error instanceof BrokerExchangeError) || error.requiresReopen)
-      )
-        await this.markFailed(error);
+      if (!rawExchangeRecovered(error, callbackFailure)) await this.markFailed(error);
       throw error;
     }
   }

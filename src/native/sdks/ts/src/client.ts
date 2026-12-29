@@ -24,6 +24,7 @@ import {
   validateNativeStartupGUCs,
 } from './config.js';
 import { createDefaultNativeBinding } from './native/default.js';
+import { BrokerExchangeError, rawExchangeRecovered } from './runtime/broker-exchange.js';
 import { writeArchiveFile } from './native/archive-file.js';
 import type { NativeBinding, NativeBindingOptions } from './native/types.js';
 import {
@@ -581,7 +582,16 @@ class OliphauntDatabaseBase {
     try {
       response = await this.#execProtocolRawUnlocked(input);
     } catch (error) {
-      this.#poison(error, 'structured PostgreSQL transport outcome is unknown');
+      // After execution structured callers still need the transaction status.
+      // A rejected request that never started preserves the prior boundary.
+      if (
+        !(
+          error instanceof BrokerExchangeError &&
+          !error.requiresReopen &&
+          error.execution === 'not-started'
+        )
+      )
+        this.#poison(error, 'structured PostgreSQL transport outcome is unknown');
       throw error;
     }
 
@@ -634,10 +644,8 @@ class OliphauntDatabaseBase {
     try {
       return await this.#execProtocolRawUnlocked(input);
     } catch (error) {
-      // Raw protocol bypasses Oliphaunt's response-boundary parser. If the
-      // adapter rejects, neither the caller nor this layer can prove where the
-      // physical PostgreSQL session stopped, so subsequent work is unsafe.
-      this.#poison(error, 'raw PostgreSQL transport outcome is unknown');
+      if (!rawExchangeRecovered(error))
+        this.#poison(error, 'raw PostgreSQL transport outcome is unknown');
       throw error;
     }
   }
@@ -652,7 +660,7 @@ class OliphauntDatabaseBase {
       // Adapters only preserve callback identity when they have positively
       // confirmed recovery, such as a matching successful broker Terminal.
       // Other rejections are the authoritative execution/recovery outcome.
-      if (consumer.failure === undefined || !Object.is(error, consumer.failure.error)) {
+      if (!rawExchangeRecovered(error, consumer.failure)) {
         this.#poison(error, 'streaming raw PostgreSQL recovery was not proven');
       }
       throw error;

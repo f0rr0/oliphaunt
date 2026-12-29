@@ -26,10 +26,11 @@ reports, and resource profiles are internal or absent.
 - Native broker owns one authenticated helper process per database. Helper or
   IPC failure permanently fails that database handle; recovery is an explicit
   close plus new open, never transparent session replacement or request replay.
-  SQL, streaming and cancellation use PostgreSQL wire messages. A separate
-  authenticated management connection owns backup and process shutdown. A
-  failed stream callback drains through ReadyForQuery before the next query;
-  failure to drain retires the handle.
+  The SQL connection carries PostgreSQL bytes in private broker exchange
+  frames. Local validation precedes request ID allocation. Once submitted, a
+  request needs a matching terminal record to prove recovery, including after
+  a callback throws. Structured calls additionally verify transaction status.
+  A persistent authenticated management connection owns backup and shutdown.
 - Native server starts PostgreSQL, closes its private readiness probe before
   publication, and exposes a connection string for caller-owned ORMs, drivers,
   and tools.
@@ -63,8 +64,9 @@ provide those tools through their ordinary environment.
 ## Lifecycle and concurrency
 
 Direct runtime admission prevents two active direct owners in one process.
-Broker supervision prevents duplicate roots and opens a separate SQL socket
-for PostgreSQL cancellation, so cancellation is not queued behind query output. The server handle
+Broker supervision prevents duplicate roots. Cancellation uses a separate
+authenticated control connection targeting the captured session generation and
+request ID, so a late cancel cannot hit the next request. The server handle
 does not control independent external connections.
 
 The database handle tracks close and active transaction state. A transaction

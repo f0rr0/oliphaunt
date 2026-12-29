@@ -21,6 +21,27 @@ export class BrokerExchangeError extends Error {
   }
 }
 
+// A rejected local request never crossed the transport boundary. After
+// submission only a matching Terminal can authorize another raw exchange.
+function invalidRequest(detail: string): BrokerExchangeError {
+  return new BrokerExchangeError({
+    reason: 'invalid-request',
+    execution: 'not-started',
+    requiresReopen: false,
+    detail,
+  });
+}
+
+export function rawExchangeRecovered(
+  error: unknown,
+  callbackFailure?: { error: unknown },
+): boolean {
+  return (
+    (callbackFailure !== undefined && Object.is(callbackFailure.error, error)) ||
+    (error instanceof BrokerExchangeError && !error.requiresReopen)
+  );
+}
+
 /** One native operation owns both directions until its matching terminal record. */
 export class BrokerExchangeClient {
   readonly #epoch: Uint8Array;
@@ -146,15 +167,15 @@ export class BrokerExchangeClient {
 /** Validate complete frontend frames without predicting PostgreSQL readiness. */
 function validateInput(input: Uint8Array): void {
   if (input.length === 0 || input.length > 128 * 1024 * 1024)
-    throw new Error('invalid PostgreSQL request length');
+    throw invalidRequest('invalid PostgreSQL request length');
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
   for (let offset = 0; offset < input.length; ) {
-    if (input.length - offset < 5) throw new Error('truncated PostgreSQL frontend header');
+    if (input.length - offset < 5) throw invalidRequest('truncated PostgreSQL frontend header');
     const length = view.getInt32(offset + 1);
     if (length < 4 || length + 1 > input.length - offset)
-      throw new Error('invalid PostgreSQL frontend frame length');
+      throw invalidRequest('invalid PostgreSQL frontend frame length');
     if (input[offset] === 0 || input[offset] === 0x58 || input[offset] === 0x70)
-      throw new Error('PostgreSQL connection control is not an exchange request');
+      throw invalidRequest('PostgreSQL connection control is not an exchange request');
     offset += length + 1;
   }
 }

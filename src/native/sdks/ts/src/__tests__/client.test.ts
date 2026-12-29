@@ -5,6 +5,7 @@ import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'bun:test';
+import { BrokerExchangeError } from '../runtime/broker-exchange.js';
 
 import { createOliphauntClient } from '../client.js';
 import { directory } from '../storage.js';
@@ -1236,6 +1237,42 @@ test('exposes decoded, raw, exec, describe, and immutable inferred-codec operati
     await db.close();
     assert.equal(db.closed, true);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('raw broker recovery follows the exchange outcome and never replays a request', async () => {
+  const binding = new FakeBinding();
+  const database = await createOliphauntClient(() => binding).open();
+  try {
+    for (const execution of ['not-started', 'completed', 'unknown'] as const) {
+      const failure = new BrokerExchangeError({
+        reason: 'database',
+        execution,
+        requiresReopen: execution === 'unknown',
+        detail: 'same message',
+      });
+      binding.protocolFailure = failure;
+      const count = binding.requests.length;
+      await assert.rejects(
+        database.execProtocolRaw(Uint8Array.of(1)),
+        (error) => error === failure,
+      );
+      assert.equal(binding.requests.length, count + 1);
+      binding.protocolFailure = undefined;
+      if (execution === 'unknown') {
+        await assert.rejects(database.query('SELECT 1'), /session state is unknown/);
+      } else {
+        binding.protocolFailure = failure;
+        await assert.rejects(
+          database.execProtocolRawStream(Uint8Array.of(1), () => {}),
+          (error) => error === failure,
+        );
+        binding.protocolFailure = undefined;
+        await database.query('SELECT 1');
+      }
+    }
+  } finally {
+    await database.close();
   }
 });
 

@@ -70,13 +70,12 @@ runtime path launches a replacement beneath it. Explicit close cleans owned
 resources, and a new open on persistent storage is the only recovery boundary.
 Requests with unknown outcomes are never replayed.
 
-SQL uses PostgreSQL protocol 3.0 on the broker's SQL socket. A separate persistent
-authenticated management socket owns backup and shutdown; losing that socket
-retires the helper. The SQL write half progresses while the caller drains raw
-backend frames, so large pipelined requests and results cannot block each other.
-A callback error suppresses later callbacks while all requested ReadyForQuery
-boundaries drain. If a disconnected partial batch cannot drain, the helper exits
-instead of manufacturing Sync or silently replacing the session.
+The SQL connection carries PostgreSQL bytes in private broker exchange frames.
+A persistent authenticated management socket owns backup and shutdown. Losing
+that socket retires the helper. The SQL writer progresses while the caller
+drains response frames. A callback error suppresses further callbacks while
+the exchange drains to its matching terminal record. Losing that boundary
+retires the session.
 
 The `AsyncOliphaunt` API constructs and calls its session on one permanent
 SDK-owned thread. A session is never opened on a temporary thread and then
@@ -117,9 +116,9 @@ body panic unwinds the awaiting task immediately. Dropping its active
 transaction enqueues best-effort rollback in the same owner FIFO, so later work
 cannot overtake cleanup even though the unwind does not wait for it.
 
-Cancellation is out of band: the C cancellation hook in direct mode and a
-standard CancelRequest to the broker SQL endpoint using its fresh BackendKeyData.
-External clients of server
+Direct mode uses the C cancellation hook. Broker cancellation opens a separate
+authenticated control connection scoped to the active session generation and
+request ID. External clients of server
 mode own PostgreSQL CancelRequest through their driver. Root database callers
 obtain a separate `CancelHandle` before blocking when
 another thread must interrupt the operation. Asynchronous cancellation is
@@ -138,7 +137,7 @@ Every asynchronous reply channel turns sender disappearance into
 `EngineStopped`; an owner panic therefore cannot strand callers. Runtime panics
 stop the owner and reject pending work. Raw-stream callback panics are contained
 before any C boundary. A typed adapter outcome distinguishes confirmed
-`ReadyForQuery` recovery from an independent runtime or transport failure. The
+session recovery from an independent runtime or transport failure. The
 blocking root resumes the original panic only after confirmed recovery; the
 async API returns a recovered owner-thread panic as
 `RawStreamError::CallbackPanicked` and leaves the session reusable. An
