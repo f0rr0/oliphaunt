@@ -685,7 +685,7 @@ function crc32(buffer) {
   return (value ^ 0xffffffff) >>> 0;
 }
 
-async function validateZipLocalEntry(handle, entry, centralOffset) {
+async function validateZipLocalEntry(handle, entry, centralOffset, timestamps) {
   if (entry.localOffset > centralOffset || centralOffset - entry.localOffset < 30) {
     fail(
       `iOS app ZIP local header for ${JSON.stringify(entry.name)} is outside the payload region`,
@@ -727,6 +727,14 @@ async function validateZipLocalEntry(handle, entry, centralOffset) {
     extraBytes,
     `iOS app ZIP local extra fields for ${entry.name}`,
   );
+  if (timestamps && entry.metadata && entry.directory) {
+    collectDirectoryTimes(
+      timestamps,
+      entry.localOffset + 10,
+      entry.localOffset + 30 + nameBytes,
+      localExtra,
+    );
+  }
   const localSizes = zip64EntryValues({
     compressedSize: compressed32,
     diskStart: 0,
@@ -881,7 +889,54 @@ async function validateZipSymlink(handle, entry, appName) {
   }
 }
 
+// ditto creates __MACOSX directories after the staged app has been dated.
+// Collect only the DOS timestamp and the two Info-ZIP Unix times. The rest
+// of the extra field can contain ownership data and must stay untouched.
+function collectDirectoryTimes(timestamps, dosOffset, extraOffset, extra) {
+  timestamps.dos.push(dosOffset);
+  const unix = extraFields(extra, 'ditto directory').get(0x5855);
+  if (unix === undefined) return;
+  if (unix.length < 8) fail('truncated ditto directory Unix timestamps');
+  timestamps.unix.push(extraOffset + unix.byteOffset - extra.byteOffset);
+}
+
+async function normalizeDittoDirectories(archive, appName) {
+  const timestamps = { dos: [], unix: [] };
+  // Check local names, sizes and non-overlapping extents before any writes.
+  await inspectIosAppZipArchive(archive, appName, timestamps);
+  if (!timestamps.dos.length) return;
+  const dos = Buffer.alloc(4);
+  // The staging epoch is midnight UTC. ZIP stores time followed by date.
+  dos.writeUInt16LE(
+    ((ARCHIVE_TIMESTAMP.getUTCFullYear() - 1980) << 9) |
+      ((ARCHIVE_TIMESTAMP.getUTCMonth() + 1) << 5) |
+      ARCHIVE_TIMESTAMP.getUTCDate(),
+    2,
+  );
+  const unix = Buffer.alloc(8);
+  unix.writeUInt32LE(ARCHIVE_TIMESTAMP.getTime() / 1000, 0);
+  unix.writeUInt32LE(ARCHIVE_TIMESTAMP.getTime() / 1000, 4);
+  const handle = await fs.open(archive, 'r+');
+  try {
+    for (const [offsets, bytes] of [
+      [timestamps.dos, dos],
+      [timestamps.unix, unix],
+    ]) {
+      for (const offset of offsets) {
+        const { bytesWritten } = await handle.write(bytes, 0, bytes.length, offset);
+        if (bytesWritten !== bytes.length) fail('incomplete ditto directory timestamp write');
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function validateIosAppZipArchive(archive, expectedAppName) {
+  return inspectIosAppZipArchive(archive, expectedAppName);
+}
+
+async function inspectIosAppZipArchive(archive, expectedAppName, timestamps = undefined) {
   const appName = safeLeaf(expectedAppName, 'ZIP app bundle name', '.app');
   const stat = await requireRegularFile(archive, 'iOS app ZIP archive');
   const handle = await fs.open(archive, 'r');
@@ -928,6 +983,14 @@ export async function validateIosAppZipArchive(archive, expectedAppName) {
       const name = decodeZipName(rawName, `iOS app ZIP central entry ${index + 1}`);
       const member = zipMemberPath(name, appName);
       const extra = central.subarray(cursor + 46 + nameBytes, cursor + 46 + nameBytes + extraBytes);
+      if (timestamps && member.metadata && member.directory) {
+        collectDirectoryTimes(
+          timestamps,
+          directory.centralOffset + cursor + 12,
+          directory.centralOffset + cursor + 46 + nameBytes,
+          extra,
+        );
+      }
       const sizes = zip64EntryValues({
         compressedSize: compressed32,
         diskStart: diskStart16,
@@ -981,7 +1044,7 @@ export async function validateIosAppZipArchive(archive, expectedAppName) {
       fail(`iOS app ZIP must contain the direct app root ${appName}/`);
     }
     for (const entry of entries) {
-      await validateZipLocalEntry(handle, entry, directory.centralOffset);
+      await validateZipLocalEntry(handle, entry, directory.centralOffset, timestamps);
     }
     const extents = entries
       .map((entry) => ({ end: entry.dataEnd, entry, name: entry.name, start: entry.localOffset }))
@@ -1170,7 +1233,7 @@ async function preparePack(stateFile, { appDir, transportDir, buildReport = unde
 async function finishPack(state) {
   const { temporaryArchive, archive, appData, report, reportFile, copiedReport, manifestFile } =
     state;
-  await requireRegularFile(temporaryArchive, 'iOS app ditto archive');
+  await normalizeDittoDirectories(temporaryArchive, appData.name);
   await fs.rename(temporaryArchive, archive);
   const archiveStat = await requireRegularFile(archive, 'iOS app transport archive');
   const archiveSha256 = await sha256File(archive);

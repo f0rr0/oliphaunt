@@ -25,6 +25,8 @@ extract() { bash "$cli" verify-extract --transport-dir "$1/transport" --output-d
 root="$scratch/roundtrip"
 bun "$test_data" prepare "$root"
 pack "$root"
+# Cross a DOS timestamp tick even on a fast filesystem.
+sleep 2
 bash "$cli" pack --app-dir "$root/app" --transport-dir "$root/second"
 extract "$root"
 bun "$test_data" check-roundtrip "$root"
