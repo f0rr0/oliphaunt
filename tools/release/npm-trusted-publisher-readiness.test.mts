@@ -39,6 +39,7 @@ function transport(
   carriers,
   {
     denied = undefined,
+    missing = [],
     published = [],
     claims = {},
     exchanged = { token: 'npm-issued-secret' },
@@ -66,6 +67,7 @@ function transport(
       assert.equal(options.method, 'POST');
       assert(options.headers.Authorization.startsWith('Bearer header.'));
       const name = decodeURIComponent(url.pathname.split('/').at(-1));
+      if (missing.includes(name)) return response({ error: 'registry-secret' }, 404);
       if (name === denied) return response({ error: 'expired publisher; registry-secret' }, 401);
       return response(exchanged, 201);
     }
@@ -120,7 +122,23 @@ test('accepts the npm CLI token contract without depending on descriptive metada
   }
 });
 
-test('an expired publisher stops the complete preflight before later packages, without exposing tokens', async (t) => {
+test('reports every package exchange 404 without exposing credentials', async (t) => {
+  const carriers = fixture(t);
+  const mock = transport(carriers, { missing: [carriers[0].name, carriers[2].name] });
+  await assert.rejects(
+    verifyNpmTrustedPublishers({ carriers, environment, fetchImpl: mock.fetchImpl }),
+    (error) => {
+      assert.match(error.message, /HTTP 404/u);
+      assert(error.message.includes(carriers[0].name));
+      assert(error.message.includes(carriers[2].name));
+      assert(!error.message.includes(carriers[1].name));
+      assert(!error.message.includes('secret'));
+      return true;
+    },
+  );
+});
+
+test('an HTTP 401 stops the complete preflight before later packages, without exposing tokens', async (t) => {
   const carriers = fixture(t);
   const mock = transport(carriers, { denied: carriers[1].name });
   await assert.rejects(

@@ -50,7 +50,7 @@ lane() (
         native registry-npm-before "$index"
         [[ ! -f "$state/abort" ]] || exit 1
         [[ ! -f "$state/operation-$index.json" ]] || continue
-        bash tools/release/publish-frozen-npm.sh "$state/npm-$index.json" "$transport_timeout"
+        bash tools/release/publish-frozen-npm.sh "$state/npm-$index.json" "$transport_timeout" "$state/abort"
         native registry-npm-after "$index"
       fi
     done

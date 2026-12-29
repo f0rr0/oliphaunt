@@ -15,7 +15,10 @@ set -euo pipefail
 phase="$2"; state="$3"; index="${4:-}"
 event() { echo "$*" >> "$REGISTRY_FIXTURE_LOG"; }
 case "$phase" in
-  admit-npm) event npm-admit; [[ "${REGISTRY_FIXTURE_REJECT_PROOF:-false}" != true ]] || exit 23 ;;
+  admit-npm)
+    event npm-admit
+    [[ "${REGISTRY_FIXTURE_REJECT_PROOF:-false}" != true ]] || exit 23
+    if [[ "${REGISTRY_FIXTURE_SCENARIO:-}" == abort-during-admission ]]; then : > "${state%/*}/abort"; fi ;;
   registry-prepare) cp "$REGISTRY_FIXTURE_ROOT/plan.json" "$state/context.json" ;;
   registry-cargo)
     if [[ "$index" == 0 ]]; then echo '[]' > "$state/operation-0.json"; event cargo-0; else
@@ -51,13 +54,13 @@ exit 7
 SH
 chmod +x "$scratch/bin/npm"
 deadline="$(command -v gtimeout || command -v timeout)"
-for scenario in success failure auth-ENEEDAUTH auth-E401 auth-E403 auth-EOTP; do
+for scenario in success failure abort-during-admission auth-ENEEDAUTH auth-E401 auth-E403 auth-EOTP; do
   fail=false
   [[ "$scenario" != failure ]] || fail=true
   auth_error=''
   [[ "$scenario" != auth-* ]] || auth_error="${scenario#auth-}"
   status=0
-  PATH="$scratch/bin:$PATH" REGISTRY_FIXTURE_ROOT="$scratch" REGISTRY_FIXTURE_LOG="$scratch/events-$scenario" REGISTRY_FIXTURE_FAIL="$fail" REGISTRY_FIXTURE_AUTH_ERROR="$auth_error" \
+  REGISTRY_FIXTURE_SCENARIO="$scenario" PATH="$scratch/bin:$PATH" REGISTRY_FIXTURE_ROOT="$scratch" REGISTRY_FIXTURE_LOG="$scratch/events-$scenario" REGISTRY_FIXTURE_FAIL="$fail" REGISTRY_FIXTURE_AUTH_ERROR="$auth_error" \
     "$deadline" 10 bash "$scratch/tools/release/publish-registries.sh" --products-json '["fixture"]' > "$scratch/result" 2>&1 || status=$?
   if [[ "$scenario" == success ]]; then [[ "$status" == 0 ]] || { cat "$scratch/result" >&2; exit 1; };
   else [[ "$status" != 0 && "$status" != 124 ]]; fi
