@@ -132,17 +132,8 @@ build_addon() {
       "$cargo_target" \
       release
   else
-    local build_args=(--locked)
-    if [[ "$target_id" == macos-arm64 ]]; then
-      local override
-      override="$(
-        cargo metadata --locked --format-version 1 --manifest-path "$manifest" --filter-platform "$cargo_target" |
-          bun src/wasix/node-addon/tools/prepare-macos-wasmer.mts "$cargo_target_dir"
-      )"
-      build_args+=(--config "$override")
-    fi
     CARGO_TARGET_DIR="$cargo_target_dir" cargo build \
-      "${build_args[@]}" \
+      --locked \
       --manifest-path "$manifest" \
       --target "$cargo_target" \
       --release \
