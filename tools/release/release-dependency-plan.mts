@@ -30,6 +30,23 @@ export function buildBoundCompatibilityProducts(products) {
   );
 }
 
+// When a wrapper installs both an SDK and its host, the SDK owns the host choice.
+function hostProvider(products, consumer, runtime) {
+  return Object.values(products[consumer].compatibility_versions ?? {}).find(
+    ({ source_product }) => products[source_product]?.exact_extension_runtime === runtime,
+  )?.source_product;
+}
+
+export function isDefaultExtensionRequirement(products, consumer, producer) {
+  if (hostProvider(products, consumer, producer)) return true;
+  return (
+    products[consumer]?.kind === 'sdk' &&
+    (products[consumer].exact_extension_runtime === producer ||
+      typeof products[producer]?.exact_extension_runtime === 'string' ||
+      (consumer === 'oliphaunt-wasix-ts' && producer === 'oliphaunt-wasix-napi'))
+  );
+}
+
 export function releaseDependencyPlan(
   products,
   selectedProducts,
@@ -43,11 +60,28 @@ export function releaseDependencyPlan(
   return entries.map((entry) => {
     const compiled =
       selected.has(entry.product) && buildBound.get(entry.product)?.has(entry.sourceProduct);
-    return {
-      ...entry,
-      version: compiled ? products[entry.sourceProduct].version : readValue(entry),
-      binding: compiled ? 'compiled-input' : 'declared-requirement',
-    };
+    const { product, sourceProduct } = entry;
+    if (compiled)
+      return { ...entry, version: products[sourceProduct].version, binding: 'compiled-input' };
+
+    // A private protocol can change when both packages ship. Use the actual
+    // candidate versions, without selecting any additional products.
+    if (selected.has(product) && entry.publicSupport === false) {
+      const sdk = hostProvider(products, product, sourceProduct);
+      if (sdk && selected.has(sdk)) {
+        const host = entries.find(
+          (link) => link.product === sdk && link.sourceProduct === sourceProduct,
+        );
+        if (!host) throw new Error('missing exact host requirement for ' + sdk);
+        return { ...entry, version: readValue(host), binding: 'sdk-host' };
+      }
+      if (
+        selected.has(sourceProduct) &&
+        !isDefaultExtensionRequirement(products, product, sourceProduct)
+      )
+        return { ...entry, version: products[sourceProduct].version, binding: 'co-released' };
+    }
+    return { ...entry, version: readValue(entry), binding: 'declared-requirement' };
   });
 }
 

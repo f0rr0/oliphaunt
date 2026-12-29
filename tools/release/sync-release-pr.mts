@@ -556,7 +556,9 @@ function syncCargoPathDependencyPins(changes, { write, transitions }) {
             input.startsWith(path.join(ROOT, metadata.path) + path.sep),
         )
         .sort((left, right) => right[1].path.length - left[1].path.length)[0]?.[0];
-      return compiled.get(owner.product)?.has(producer);
+      // Sibling crates in one product share its version even for source-only
+      // SDKs. An old Cargo path requirement can reject the new minor version.
+      return producer === owner.product || compiled.get(owner.product)?.has(producer);
     });
     const result = syncExampleCargoManifestText(source, {
       policy: { crateDir: path.dirname(manifestPath) },

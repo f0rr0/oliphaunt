@@ -300,11 +300,26 @@ function validateCompatibility(graph, { publication = false } = {}) {
     new Set(entries.map((entry) => entry.id)).size === entries.length,
     'compatibility field ids must be globally unique',
   );
-  const dependencyPlan = new Map(
-    (publication ? releaseDependencyPlan(graph.products, Object.keys(graph.products)) : []).map(
-      (entry) => [entry.id, entry.version],
-    ),
-  );
+  const dependencyPlans = new Map();
+  const plannedVersion = (entry, release) => {
+    // Plan verified transitions together. A bootstrap product has no release
+    // commit, so only its own compiled inputs are bound to current sources.
+    const selection =
+      graph.products[entry.product].version === '0.0.0' ? [entry.product] : release.products;
+    const key = selection.join(',');
+    if (!dependencyPlans.has(key)) {
+      dependencyPlans.set(
+        key,
+        new Map(
+          releaseDependencyPlan(graph.products, selection, { entries }).map((binding) => [
+            binding.id,
+            binding.version,
+          ]),
+        ),
+      );
+    }
+    return dependencyPlans.get(key).get(entry.id);
+  };
   let pendingRelease;
   let checkedPendingRelease = false;
   let pendingVersions = new Map();
@@ -369,7 +384,7 @@ function validateCompatibility(graph, { publication = false } = {}) {
             // release. Once published, its immutable tag supplies this value.
             missingValue: value,
           })
-        : dependencyPlan.get(entry.id);
+        : plannedVersion(entry, pendingRelease);
     const provenance =
       source.kind === 'tagged-sink'
         ? `immutable ${entry.product} tag ${source.tag}`

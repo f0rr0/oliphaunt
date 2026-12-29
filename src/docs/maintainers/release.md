@@ -164,9 +164,11 @@ physically bundled into both products. No Moon dependency edge creates another
 release candidate.
 
 A dependency requirement is a consumer declaration. Releasing a producer does
-not rewrite unselected consumers. Source-only SDKs preserve their authored
-requirements except for Release Please ecosystem updates and the default
-extension install closure described below.
+not rewrite unselected consumers. When both sides of a private dependency
+ship together, the consumer takes the producer's candidate version. SDKs
+and wrappers that require a specific extension host follow the default
+install rules below. Cargo path dependencies within a product follow the
+version of the crate they reference.
 A compiled payload names the source versions it actually incorporates. Shared
 carrier writers are explicit `shared_source_paths` of every product whose bytes
 they render. Carrier versions continue to equal their owning product version.
@@ -189,11 +191,12 @@ immutable release requirements. An exact extension host change selects the
 required SDK, platform wrapper, addon and extension candidates; Release Please
 chooses their versions and updates their conventional manifest requirements.
 Runtime-only and compatible SDK-only or extension-only releases remain narrow.
-Private broker, query and other unrelated requirements retain their authored
-pins. Product version numbers remain independent, and historical combinations
-retain their original requirements. Admission independently rejects a broken
-default recipe. Frozen npm consumers install the declared SDK and extensions,
-create the extensions and execute extension SQL through the existing host cases.
+A standalone SDK release keeps its authored broker and query requirements.
+Product version numbers remain independent. Historical combinations retain
+their original requirements, including transitive pins read from immutable tags.
+Admission independently rejects a broken default recipe. Frozen npm consumers
+install the declared SDK and extensions, create the extensions and execute
+extension SQL through the existing host cases.
 Recipes also depend on extension members, provider ABI and target profile;
 runtime version equality alone is insufficient.
 
