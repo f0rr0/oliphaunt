@@ -90,7 +90,10 @@ for admission do not own a slot; their caller inputs are outside the allowance. 
 settlement retain their recovery path. BEGIN uses ordinary admission and releases
 before the callback starts. The callback has a separate transaction lease, so a
 limit of one is usable.
-Known packet sizes and protected copies are reserved before allocation. JSON
+Known packet sizes and protected copies are reserved before allocation.
+TypeScript counts eight bytes per parameter slot at every array depth in
+addition to the data copied for each value. This estimates retained input.
+JSON
 inspection and custom encoders must produce a value before its encoded size is
 known. Type inference or custom encoders can require an additional allowance
 and reject final packet preparation; user code and result allocations are

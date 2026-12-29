@@ -448,7 +448,7 @@ export function planQuery(
   assertNoTopLevelCopy(sql);
   // UTF-16 code units need at most three UTF-8 bytes each; reserve scratch before encoding.
   if (reserveBeforeEncoding) retain?.(sql.length * 3);
-  const snapshot = Array.from(parameters, (parameter) => snapshotQueryParam(parameter, retain));
+  const snapshot = snapshotParameters(parameters, retain);
   const encoders =
     options.encoders === undefined ? undefined : Object.freeze({ ...options.encoders });
   const declaredTypeOids = snapshot.map(parameterDeclaredTypeOid);
@@ -1414,6 +1414,20 @@ function parameterDeclaredTypeOid(parameter: QueryParam): number {
   return 0;
 }
 
+// Charge each snapshot slot even for numbers, booleans and null. Capture
+// length once so getters or a custom iterator cannot expand a reserved copy.
+function snapshotParameters(
+  values: readonly unknown[],
+  retain?: (bytes: number) => void,
+): QueryParam[] {
+  const length = values.length;
+  if (length !== 0) retain?.(length * Float64Array.BYTES_PER_ELEMENT);
+  const snapshot = new Array<QueryParam>(length);
+  for (let index = 0; index < length; index++)
+    snapshot[index] = snapshotQueryParam(values[index] as QueryParam, retain);
+  return snapshot;
+}
+
 function snapshotQueryParam(parameter: QueryParam, retain?: (bytes: number) => void): QueryParam {
   if (
     parameter === null ||
@@ -1443,8 +1457,7 @@ function snapshotQueryParam(parameter: QueryParam, retain?: (bytes: number) => v
     retain?.(bytes.byteLength);
     return bytes.slice();
   }
-  if (Array.isArray(parameter))
-    return Array.from(parameter, (value) => snapshotQueryParam(value as QueryParam, retain));
+  if (Array.isArray(parameter)) return snapshotParameters(parameter, retain);
   if (isPlainRecord(parameter)) {
     let encoded: string | undefined;
     try {

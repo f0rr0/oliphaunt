@@ -5,6 +5,7 @@ import {
   type AdmissionLimits,
   snapshotProtocolInput,
 } from '@oliphaunt/ts-query/internal/operation-budget';
+import { synchronousProtocolChunkConsumer } from '@oliphaunt/ts-query/internal/protocol-stream';
 import { composeWasixStorageFailure, WasixStorageError } from './errors.js';
 import { PROTOCOL_CALLBACK_CHUNK_BYTES } from '../protocol-limits.generated.js';
 import {
@@ -405,14 +406,11 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
 
   async execProtocolRawStream(input: BinaryInput, onChunk: ProtocolChunkCallback): Promise<void> {
     return this.#operationBudget.admit(
-      async (retain) => {
-        if (typeof onChunk !== 'function') {
-          throw new TypeError('raw protocol stream callback must be a function');
-        }
-        const consumer = this.#protocolChunkConsumer(onChunk);
+      (retain) => {
         this.#assertAvailable();
+        const consumer = this.#protocolChunkConsumer(onChunk);
         const bytes = snapshotProtocolInput(input, retain);
-        await this.#serialize(async () => {
+        return this.#serialize(async () => {
           this.#assertHealthy();
           if (this.#session.execStream === undefined) {
             let response: Uint8Array;
@@ -1630,40 +1628,6 @@ function transactionBoundaryError(
   );
 }
 
-function synchronousProtocolChunkConsumer(
-  callback: ProtocolChunkCallback,
-  enter: () => void = () => undefined,
-  leave: () => void = () => undefined,
-): {
-  callback: ProtocolChunkCallback;
-  failure?: { error: unknown };
-} {
-  const consumer: {
-    callback: ProtocolChunkCallback;
-    failure?: { error: unknown };
-  } = {
-    callback(chunk) {
-      enter();
-      try {
-        const result = (callback as (chunk: Uint8Array) => unknown)(chunk);
-        if (!isThenable(result)) return;
-        // The returned task cannot participate in synchronous backpressure.
-        // Mark its rejection handled before failing deterministically.
-        void Promise.resolve(result).catch(() => undefined);
-        throw new TypeError(
-          'raw protocol stream callback must complete synchronously and must not return a Promise or thenable',
-        );
-      } catch (error) {
-        consumer.failure ??= { error };
-        throw error;
-      } finally {
-        leave();
-      }
-    },
-  };
-  return consumer;
-}
-
 function resolveProtocolStreamOutcome(
   outcome: WasixProtocolStreamOutcome,
   failure: { error: unknown } | undefined,
@@ -1684,13 +1648,6 @@ function resolveProtocolStreamOutcome(
 }
 
 class WasixProtocolStreamInvariantError extends Error {}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
-}
 
 function asError(value: unknown, fallback: string): Error {
   if (value instanceof Error) return value;

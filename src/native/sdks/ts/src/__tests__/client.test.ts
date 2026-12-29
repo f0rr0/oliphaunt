@@ -1083,7 +1083,14 @@ test.each([
     const requests = Array.from({ length: capacity ?? 64 }, (_, index) =>
       Uint8Array.of(0xaa, index),
     );
-    const accepted = requests.map((request) => database.execProtocolRaw(request));
+    const accepted = [database.execProtocolRaw(requests[0]!)];
+    if (capacity === 2) {
+      await assert.rejects(
+        database.execProtocolRawStream(Uint8Array.of(1), null as never),
+        /callback must be a function/,
+      );
+    }
+    for (const request of requests.slice(1)) accepted.push(database.execProtocolRaw(request));
     await started.promise;
     for (const request of requests) request.fill(0xff);
     let inspected = false;

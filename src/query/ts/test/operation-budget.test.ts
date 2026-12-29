@@ -69,7 +69,38 @@ test('byte admission includes inferred parameter snapshots and rejects before an
     bytes += count;
   });
   expect(plan.kind).toBe('describe');
-  expect(bytes).toBe(1024 + plan.input.byteLength);
+  expect(bytes).toBe(8 + 1024 + plan.input.byteLength);
+});
+
+test('nested numeric arrays reserve slots before reading values and run alone above the watermark', async () => {
+  const budget = new OperationBudget({ maxPendingOperations: 2, highWaterMarkBytes: 2048 });
+  const owner = latch();
+  budget.admit(
+    () => owner.promise,
+    () => owner.promise,
+  );
+  const values = Array(50000).fill(1);
+  let reads = 0;
+  Object.defineProperty(values, 0, {
+    get() {
+      reads++;
+      return 1;
+    },
+  });
+  const query = () =>
+    budget.admit(
+      (retain) => {
+        planQuery('SELECT $1::int[][]', [[values]], {}, retain, true);
+        return Promise.resolve();
+      },
+      () => Promise.resolve(),
+    );
+  expect(query).toThrow(/queue is full/);
+  expect(reads).toBe(0);
+  owner.resolve();
+  await owner.promise;
+  await query();
+  expect(reads).toBe(1);
 });
 
 test.each([

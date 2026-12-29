@@ -55,6 +55,11 @@ describe('WASIX database recovery state', () => {
       }),
     ).toThrow('bad input');
     const pending: Promise<unknown>[] = [database.execProtocolRaw(Uint8Array.of(1))];
+    if (capacity === 2) {
+      await expect(database.execProtocolRawStream(new Uint8Array(4096), () => {})).rejects.toThrow(
+        /operation queue is full/,
+      );
+    }
     for (let index = 0; index < (capacity ?? 64) - 1; index++) {
       const args = [`tool${index}`];
       const stdin = Uint8Array.of(index);

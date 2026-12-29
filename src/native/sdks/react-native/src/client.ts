@@ -5,6 +5,7 @@ import {
   normalizeAdmissionLimits,
   snapshotProtocolInput,
 } from '@oliphaunt/ts-query/internal/operation-budget';
+import { synchronousProtocolChunkConsumer } from '@oliphaunt/ts-query/internal/protocol-stream';
 import { applicationData } from './storage';
 import { normalizeExtensions, type NativeExtension } from './extensions.js';
 import {
@@ -386,12 +387,19 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       return this.#operationBudget.admit(
         (retain, release) => {
           this.#assertNoActiveTransaction();
-          if (typeof onChunk !== 'function') {
-            throw new TypeError('protocol stream callback must be a function');
-          }
+          const consumer = synchronousProtocolChunkConsumer(
+            onChunk,
+            () => {
+              this.#assertNotInProtocolStreamCallback();
+              this.#streamCallbackActive = true;
+            },
+            () => {
+              this.#streamCallbackActive = false;
+            },
+          );
           const bytes = snapshotProtocolInput(input, retain);
           return this.#serialize(() => {
-            return this.#execProtocolStreamUnlocked(bytes, onChunk);
+            return this.#execProtocolStreamUnlocked(bytes, consumer.callback);
           }, release);
         },
         () => this.#operationTail,
@@ -416,43 +424,23 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
   }
 
   async #execProtocolStreamUnlocked(
-    input: BinaryInput,
+    input: Uint8Array,
     onChunk: ProtocolChunkCallback,
   ): Promise<void> {
-    if (typeof onChunk !== 'function') {
-      throw new TypeError('protocol stream callback must be a function');
-    }
     let outcome: JsiProtocolStreamOutcome;
     try {
-      outcome = await this.#execProtocolStreamOutcomeUnlocked(input, onChunk);
+      outcome = await execProtocolStreamJsi(
+        this.#jsiTransport,
+        this.#handle,
+        input,
+        onChunk,
+        this.#deadline,
+      );
     } catch (error) {
       this.#poison(asError(error, 'streaming raw PostgreSQL recovery was not proven'));
       throw error;
     }
     if (outcome.kind === 'callbackAborted') throw outcome.error;
-  }
-
-  async #execProtocolStreamOutcomeUnlocked(
-    input: BinaryInput,
-    onChunk: ProtocolChunkCallback,
-  ): Promise<JsiProtocolStreamOutcome> {
-    const consumer = synchronousProtocolChunkConsumer(
-      onChunk,
-      () => {
-        this.#assertNotInProtocolStreamCallback();
-        this.#streamCallbackActive = true;
-      },
-      () => {
-        this.#streamCallbackActive = false;
-      },
-    );
-    return execProtocolStreamJsi(
-      this.#jsiTransport,
-      this.#handle,
-      toUint8Array(input),
-      consumer,
-      this.#deadline,
-    );
   }
 
   backup(): Promise<Uint8Array> {
@@ -1343,36 +1331,6 @@ function transactionBoundaryError(
     `PostgreSQL transaction command expected ${command}/${expectedStatus}, got ${
       actualTag ?? 'no command tag'
     }/${actualStatus}`,
-  );
-}
-
-function synchronousProtocolChunkConsumer(
-  callback: ProtocolChunkCallback,
-  enter: () => void,
-  leave: () => void,
-): ProtocolChunkCallback {
-  return (chunk) => {
-    enter();
-    try {
-      const result = (callback as (chunk: Uint8Array) => unknown)(chunk);
-      if (isThenable(result)) {
-        // The native callback boundary cannot await caller work. Observe an
-        // eventual rejection before failing this stream deterministically.
-        void Promise.resolve(result).catch(() => undefined);
-        throw new TypeError(
-          'raw protocol stream callback must complete synchronously and must not return a Promise or thenable',
-        );
-      }
-    } finally {
-      leave();
-    }
-  };
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
-    typeof (value as { then?: unknown }).then === 'function'
   );
 }
 

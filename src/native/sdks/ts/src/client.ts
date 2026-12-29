@@ -6,6 +6,7 @@ import {
   type AdmissionLimits,
   snapshotProtocolInput,
 } from '@oliphaunt/ts-query/internal/operation-budget';
+import { synchronousProtocolChunkConsumer } from '@oliphaunt/ts-query/internal/protocol-stream';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -290,11 +291,18 @@ class OliphauntDatabaseBase {
     return this.#operationBudget.admit(
       (retain) => {
         this.assertNoActiveTransaction();
-        if (typeof onChunk !== 'function') {
-          return Promise.reject(new TypeError('protocol stream callback must be a function'));
-        }
+        const consumer = synchronousProtocolChunkConsumer(
+          onChunk,
+          () => {
+            this.#assertNoStreamCallbackReentry();
+            this.#streamCallbackActive = true;
+          },
+          () => {
+            this.#streamCallbackActive = false;
+          },
+        );
         const bytes = snapshotProtocolInput(input, retain);
-        return this.withSessionOperation(() => this.#execProtocolStreamUnlocked(bytes, onChunk));
+        return this.withSessionOperation(() => this.#execProtocolStreamUnlocked(bytes, consumer));
       },
       () => this.#operationTail,
     );
@@ -635,21 +643,9 @@ class OliphauntDatabaseBase {
   }
 
   async #execProtocolStreamUnlocked(
-    input: BinaryInput,
-    onChunk: ProtocolChunkCallback,
+    requestBytes: Uint8Array,
+    consumer: ReturnType<typeof synchronousProtocolChunkConsumer>,
   ): Promise<void> {
-    if (typeof onChunk !== 'function') {
-      throw new TypeError('protocol stream callback must be a function');
-    }
-    const requestBytes = toUint8Array(input);
-    const consumer = synchronousProtocolChunkConsumer((chunk) => {
-      this.#streamCallbackActive = true;
-      try {
-        return (onChunk as (chunk: Uint8Array) => unknown)(chunk);
-      } finally {
-        this.#streamCallbackActive = false;
-      }
-    });
     try {
       await this.binding.execProtocolStream(this.handle, requestBytes, consumer.callback);
     } catch (error) {
@@ -1461,42 +1457,8 @@ async function removeDirectory(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true }).catch(() => {});
 }
 
-function synchronousProtocolChunkConsumer(callback: (chunk: Uint8Array) => unknown): {
-  callback: ProtocolChunkCallback;
-  failure?: { error: unknown };
-} {
-  const consumer: {
-    callback: ProtocolChunkCallback;
-    failure?: { error: unknown };
-  } = {
-    callback(chunk) {
-      try {
-        const result = (callback as (chunk: Uint8Array) => unknown)(chunk);
-        if (!isThenable(result)) return;
-        // A synchronous chunk boundary cannot await caller work. Observe any
-        // eventual rejection before reporting the contract violation.
-        void Promise.resolve(result).catch(() => undefined);
-        throw new TypeError(
-          'raw protocol stream callback must complete synchronously and must not return a Promise or thenable',
-        );
-      } catch (error) {
-        consumer.failure ??= { error };
-        throw error;
-      }
-    },
-  };
-  return consumer;
-}
-
 function streamCallbackReentryError(): Error {
   return new Error(
     'raw protocol stream callback must not re-enter the same Oliphaunt handle; cancel remains available',
-  );
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
-    typeof (value as { then?: unknown }).then === 'function'
   );
 }
