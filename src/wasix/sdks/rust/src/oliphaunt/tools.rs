@@ -678,6 +678,7 @@ pub(crate) fn write_tool_file(
             anyhow::Error::new(cause),
         ))
     };
+    let destination = std::path::absolute(destination).map_err(before_execution)?;
     let mut staging = tempfile::Builder::new()
         .prefix(".oliphaunt-tool-")
         .tempfile_in(destination.parent().unwrap_or(Path::new(".")))
@@ -696,7 +697,7 @@ pub(crate) fn write_tool_file(
     };
     staging.flush().map_err(failure)?;
     let staging = staging.into_temp_path();
-    std::fs::hard_link(&staging, destination).map_err(failure)?;
+    std::fs::hard_link(&staging, &destination).map_err(failure)?;
     staging.close().map_err(|cause| {
         failure(std::io::Error::new(
             cause.kind(),

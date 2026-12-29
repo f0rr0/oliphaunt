@@ -25,7 +25,7 @@ import {
 } from './config.js';
 import { createDefaultNativeBinding } from './native/default.js';
 import { BrokerExchangeError, rawExchangeRecovered } from './runtime/broker-exchange.js';
-import { writeArchiveFile } from './native/archive-file.js';
+import { archiveDestination, writeArchiveFile } from './native/archive-file.js';
 import type { NativeBinding, NativeBindingOptions } from './native/types.js';
 import {
   assertNoTransactionChain,
@@ -762,10 +762,7 @@ class OliphauntDatabaseImpl extends OliphauntDatabaseBase implements OliphauntDa
   async backupToFile(destination: FilePathInput): Promise<void> {
     return this.admitOperation((retain) => {
       this.assertNoActiveTransaction();
-      const path = filePathString(destination, 'backup destination');
-      if (path.length === 0 || path.includes('\0')) {
-        throw new TypeError('backup destination must be a nonempty host path without NUL bytes');
-      }
+      const path = archiveDestination(filePathString(destination, 'backup destination'));
       retain(path.length * 3);
       const backup = this.binding.backupStream;
       if (backup === undefined) {

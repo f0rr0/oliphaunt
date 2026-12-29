@@ -1,14 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { link, open, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
+
+// Anchor before admission queues the backup. Preserve POSIX symlink/.. paths.
+export function archiveDestination(path: string): string {
+  if (path.length === 0 || path.includes('\0'))
+    throw new TypeError('backup destination must be a nonempty host path without NUL bytes');
+  if (process.platform === 'win32') return resolve(path) + (/[\\/]$/.test(path) ? sep : '');
+  return isAbsolute(path) ? path : process.cwd() + sep + path;
+}
 
 /** Keep the archive callback synchronous, including Deno's borrowed FFI callback. */
 export async function writeArchiveFile(
   destination: string,
   backup: (onChunk: (chunk: Uint8Array) => void) => Promise<void>,
 ): Promise<void> {
-  const staging = join(dirname(destination), `.oliphaunt-backup-${randomUUID()}`);
+  destination = archiveDestination(destination);
+  const staging = dirname(destination) + sep + '.oliphaunt-backup-' + randomUUID();
   const file = await open(staging, 'wx', 0o600);
   let closed = false;
   let published = false;

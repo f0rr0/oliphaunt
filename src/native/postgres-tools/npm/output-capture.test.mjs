@@ -73,7 +73,16 @@ test('tool file destinations accept platform file URLs and retain create-only pu
         writer.releaseLock();
       }
     };
-    await writeNewFile(pathToFileURL(destination), write);
+    const initial = process.cwd();
+    try {
+      process.chdir(root);
+      await writeNewFile('output with spaces', async (stream) => {
+        process.chdir(initial);
+        await write(stream);
+      });
+    } finally {
+      process.chdir(initial);
+    }
     assert.deepEqual(await readFile(destination), Buffer.from([1, 2, 3]));
     await assert.rejects(writeNewFile(pathToFileURL(destination), write), /EEXIST/);
     await assert.rejects(writeNewFile(new URL('https://example.com/out'), write), /file/);

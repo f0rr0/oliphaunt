@@ -112,7 +112,14 @@ test('file backup publishes only completed streamed archives and preserves the n
   const database = await client.open({ storage: directory(join(root, 'database')) });
   try {
     const destination = join(root, 'archive');
-    const backup = database.backupToFile(pathToFileURL(destination));
+    const initial = process.cwd();
+    let backup: Promise<void>;
+    try {
+      process.chdir(root);
+      backup = database.backupToFile('archive');
+    } finally {
+      process.chdir(initial);
+    }
     await writing;
     await assert.rejects(stat(destination), /ENOENT/);
     const query = database.query('SELECT 42');
@@ -122,7 +129,7 @@ test('file backup publishes only completed streamed archives and preserves the n
     await query;
     assert.deepEqual(await readFile(destination), Buffer.from([1, 2, 3]));
     if (process.platform !== 'win32') assert.equal((await stat(destination)).mode & 0o777, 0o600);
-    await assert.rejects(database.backupToFile(destination), /EEXIST/);
+    await assert.rejects(database.backupToFile(pathToFileURL(destination)), /EEXIST/);
     assert.deepEqual(await readFile(destination), Buffer.from([1, 2, 3]));
     fail = true;
     await assert.rejects(database.backupToFile(join(root, 'failed')), /backup cleanup failed/);

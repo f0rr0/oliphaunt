@@ -21,6 +21,7 @@ pub(super) fn write(
     run: impl FnOnce(&mut File) -> Result<PostgresToolSummary, PostgresToolError>,
 ) -> Result<PostgresToolSummary, PostgresToolError> {
     let failure = |error| io_failure(tool, None, CapturedOutput::default(), error);
+    let destination = std::path::absolute(destination).map_err(failure)?;
     let parent = destination.parent().unwrap_or(Path::new("."));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -57,7 +58,7 @@ pub(super) fn write(
     file.flush().map_err(failure)?;
     drop(file);
     // A hard link atomically creates the destination without replacing any file.
-    fs::hard_link(&staging.0, destination).map_err(failure)?;
+    fs::hard_link(&staging.0, &destination).map_err(failure)?;
     fs::remove_file(&staging.0).map_err(|error| {
         failure(std::io::Error::new(
             error.kind(),

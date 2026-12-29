@@ -9,7 +9,12 @@ export async function writeNewFile(destination, write) {
   if (typeof destination !== 'string' || destination.length === 0 || destination.includes('\0')) {
     throw new TypeError('output destination must be a non-empty host path without NUL bytes');
   }
-  const staging = path.join(path.dirname(destination), `.oliphaunt-tool-${randomUUID()}`);
+  // Capture the caller's directory before opening the staging file. Preserve
+  // POSIX symlink/.. traversal in both the staging and publication paths.
+  if (process.platform === 'win32')
+    destination = path.resolve(destination) + (/[\\/]$/.test(destination) ? path.sep : '');
+  else if (!path.isAbsolute(destination)) destination = process.cwd() + path.sep + destination;
+  const staging = path.dirname(destination) + path.sep + '.oliphaunt-tool-' + randomUUID();
   const file = await open(staging, 'wx', 0o600);
   let closed = false;
   let published = false;
