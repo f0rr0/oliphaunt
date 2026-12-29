@@ -17,14 +17,14 @@ resolve_commit() {
     refs/tags/*) ;;
     HEAD|refs/*) git -C "$repo" rev-parse --verify --quiet --end-of-options "$ref^{commit}"; return ;;
     *)
-      if git --git-dir="$state/tags.git" show-ref --verify --quiet "refs/tags/$ref"; then
+      if tag_git "$state" show-ref --verify --quiet "refs/tags/$ref"; then
         ref="refs/tags/$ref"
       else
         git -C "$repo" rev-parse --verify --quiet --end-of-options "$ref^{commit}"
         return
       fi ;;
   esac
-  git --git-dir="$state/tags.git" rev-parse --verify --quiet --end-of-options "$ref^{commit}"
+  tag_git "$state" rev-parse --verify --quiet --end-of-options "$ref^{commit}"
 }
 head="$(resolve_commit "$head_ref")"
 empty=4b825dc642cb6eb9a060e54bf8d69288fbee4904
@@ -63,7 +63,7 @@ record_diff() {
 record_diff "$empty"
 if [[ -n "$base_ref" && "$base_ref" != "$empty" ]]; then record_ref "$base_ref" diff; fi
 while IFS= read -r -d '' prefix; do
-  tag="$(git --git-dir="$state/tags.git" describe --tags --always --abbrev=0 --match "${prefix}[0-9]*" "$head")"
+  tag="$(tag_git "$state" describe --tags --always --abbrev=0 --match "${prefix}[0-9]*" "$head")"
   # --always returns an abbreviated object ID when no tag matches.
   if [[ "$tag" != "$prefix"[0-9]* ]]; then tag=""; fi
   printf '%s\0%s\0' "$prefix" "$tag" >> "$state/latest"
