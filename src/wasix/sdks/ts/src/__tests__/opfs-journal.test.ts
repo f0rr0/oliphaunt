@@ -10,6 +10,30 @@ import { restoreGlobals } from './test-globals.js';
 
 afterEach(() => restoreGlobals());
 
+it.each([
+  false,
+  true,
+])('releases a failed journal open exactly once (close fails: %s)', async (failClose) => {
+  const file = await installOpfs().getFileHandle('j-test', { create: true });
+  const access = await openOpfsAccess(file.asHandle());
+  let closed = 0;
+  expect(
+    () =>
+      new OpfsJournal({
+        ...access,
+        read() {
+          throw new Error('header read failed');
+        },
+        close() {
+          closed++;
+          access.close();
+          if (failClose) throw new Error('injected close error');
+        },
+      }),
+  ).toThrow(failClose ? /header read failed.*injected close error/ : /header read failed/);
+  expect(closed).toBe(1);
+});
+
 it('retains a complete committed view at every interrupted append byte', async () => {
   const metadata = { upsert: [], deleted: [], images: [{ backing: 'test', length: 3 }] };
   const payload = Uint8Array.of(7, 8, 9);

@@ -1,3 +1,4 @@
+import { composeWasixStorageFailure } from '../core/errors.js';
 import { parseJsonWithUniqueObjectKeys } from './database-root.js';
 
 export type OpfsSyncAccess = {
@@ -32,13 +33,24 @@ export class OpfsJournal {
   #sequence: number;
   #end: number;
 
+  /** Takes ownership immediately, including when the header cannot be read. */
   constructor(access: OpfsSyncAccess) {
     this.#access = access;
-    const bytes = new Uint8Array(DATA_OFFSET);
-    readOpfsBytes(access, bytes, 0);
-    const committed = readCommit(bytes, access.getSize());
-    this.#sequence = committed.sequence;
-    this.#end = committed.end;
+    try {
+      const bytes = new Uint8Array(DATA_OFFSET);
+      readOpfsBytes(access, bytes, 0);
+      const committed = readCommit(bytes, access.getSize());
+      this.#sequence = committed.sequence;
+      this.#end = committed.end;
+    } catch (error) {
+      try {
+        access.close();
+      } catch (cleanup) {
+        const primary = error instanceof Error ? error : new Error(String(error));
+        throw composeWasixStorageFailure(primary, 'OPFS journal close also failed', cleanup);
+      }
+      throw error;
+    }
   }
 
   get changed(): boolean {

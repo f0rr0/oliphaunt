@@ -279,6 +279,28 @@ it('recovers repeated overflow writes and truncation before dependent mutations'
   reopened.close();
 });
 
+it('recovers only the logical extent of a regrown journal image and zeros its gap', async () => {
+  worker();
+  const pool = await DirectOpfsPool.open('regrow', clusterSeed(), compatible(), 2, 0);
+  await pool.sync('full');
+  const file = open(pool, 'base/regrow', FLAG_READ | FLAG_WRITE | FLAG_CREATE);
+  for (let offset = 0; offset < 9; offset++) {
+    write(pool, file, Uint8Array.of(offset + 1), offset);
+    requestOk(pool, OP.flush, '', new Uint8Array(), file);
+  }
+  requestOk(pool, OP.truncate, '', new Uint8Array(), file, 2);
+  write(pool, file, Uint8Array.of(10), 6);
+  requestOk(pool, OP.flush, '', new Uint8Array(), file);
+  write(pool, file, Uint8Array.of(11), 9);
+  requestOk(pool, OP.flush, '', new Uint8Array(), file);
+  pool.close();
+  const reopened = await DirectOpfsPool.open('regrow', clusterSeed(), compatible());
+  expect([...read(reopened, open(reopened, 'base/regrow', FLAG_READ), 16)]).toEqual([
+    1, 2, 0, 0, 0, 0, 10, 0, 0, 11,
+  ]);
+  reopened.close();
+});
+
 it('stops mutations when overflow journal persistence fails', async () => {
   const io: FakeIo = {};
   worker(io);

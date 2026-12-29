@@ -614,7 +614,7 @@ export class DirectOpfsPool {
       const previousSize = this.#recordSize(record);
       const needed = writeOffset + bytes.byteLength;
       if (!Number.isSafeInteger(needed)) throw invalid();
-      this.#ensureStagedCapacity(record, needed, previousSize);
+      record.staged = growImage(record.staged, needed, previousSize);
       if (writeOffset > previousSize) record.staged.fill(0, previousSize, writeOffset);
       record.staged.set(bytes, writeOffset);
       record.stagedSize = Math.max(previousSize, needed);
@@ -653,7 +653,7 @@ export class DirectOpfsPool {
     this.#markDirty(record);
     if (record.staged !== undefined) {
       const previousSize = this.#recordSize(record);
-      this.#ensureStagedCapacity(record, size, previousSize);
+      record.staged = growImage(record.staged, size, previousSize);
       if (size !== previousSize) {
         record.staged.fill(0, Math.min(size, previousSize), Math.max(size, previousSize));
       }
@@ -662,21 +662,6 @@ export class DirectOpfsPool {
         record.stagedTruncate = Math.min(record.stagedTruncate ?? previousSize, size);
     } else {
       requireAccess(record).truncate(size);
-    }
-  }
-
-  #ensureStagedCapacity(record: FileRecord, size: number, previousSize: number): void {
-    const staged = record.staged;
-    if (staged === undefined || size <= staged.byteLength) return;
-    try {
-      const grown = new Uint8Array(Math.max(size, staged.byteLength * 2));
-      grown.set(staged.subarray(0, previousSize));
-      record.staged = grown;
-    } catch (error) {
-      throw new DOMException(
-        `could not stage ${size} bytes: ${describeError(error)}`,
-        'QuotaExceededError',
-      );
     }
   }
 
@@ -1370,6 +1355,22 @@ async function writeEmptyPoolJournal(database: FileSystemDirectoryHandle): Promi
   return name;
 }
 
+// Live overflow files and journal replay both append a page at a time.
+// Keep capacity separate from logical length so growth copies amortize.
+function growImage(staged: Uint8Array, size: number, previousSize: number): Uint8Array {
+  if (size <= staged.byteLength) return staged;
+  try {
+    const grown = new Uint8Array(Math.max(size, staged.byteLength * 2));
+    grown.set(staged.subarray(0, previousSize));
+    return grown;
+  } catch (error) {
+    throw new DOMException(
+      `could not stage ${size} bytes: ${describeError(error)}`,
+      'QuotaExceededError',
+    );
+  }
+}
+
 async function recoverPoolJournal(
   database: FileSystemDirectoryHandle,
   state: PoolState,
@@ -1384,7 +1385,7 @@ async function recoverPoolJournal(
     const originalBackings = new Set(
       state.entries.flatMap((entry) => (entry.type === 'file' ? [entry.backing] : [])),
     );
-    const images = new Map<string, Uint8Array>();
+    const images = new Map<string, { bytes: Uint8Array; size: number }>();
     const backingReferences = new Map<string, number>();
     const reference = (entry: StoredEntry | undefined, change: number): void => {
       if (entry?.type !== 'file') return;
@@ -1440,23 +1441,27 @@ async function recoverPoolJournal(
           throw corrupt(name, 'contains invalid overflow changes');
         }
         const size = image.size as number;
-        let bytes = images.get(image.backing);
-        if (bytes === undefined) {
-          if (image.truncateTo !== 0)
-            throw corrupt(name, 'contains overflow changes without initial contents');
-          bytes = new Uint8Array(size);
-        } else {
-          if (image.truncateTo !== undefined) {
-            if (!Number.isSafeInteger(image.truncateTo) || (image.truncateTo as number) < 0)
-              throw corrupt(name, 'contains invalid overflow truncation');
-            bytes.fill(0, image.truncateTo as number);
-          }
-          if (bytes.byteLength !== size) {
-            const resized = new Uint8Array(size);
-            resized.set(bytes.subarray(0, size));
-            bytes = resized;
-          }
-        }
+        const previous = images.get(image.backing);
+        if (previous === undefined && image.truncateTo !== 0)
+          throw corrupt(name, 'contains overflow changes without initial contents');
+        if (
+          image.truncateTo !== undefined &&
+          (!Number.isSafeInteger(image.truncateTo) || (image.truncateTo as number) < 0)
+        )
+          throw corrupt(name, 'contains invalid overflow truncation');
+        // Discard the truncated suffix, including a shrink and re-extension
+        // within one frame. Unused capacity always stays zero.
+        const priorSize = previous?.size ?? 0;
+        const preserved = Math.min(
+          priorSize,
+          size,
+          (image.truncateTo as number | undefined) ?? priorSize,
+        );
+        const bytes =
+          previous === undefined
+            ? new Uint8Array(size)
+            : growImage(previous.bytes, size, preserved);
+        if (preserved < priorSize) bytes.fill(0, preserved, priorSize);
         let previousEnd = 0;
         for (const range of image.ranges) {
           if (
@@ -1476,7 +1481,7 @@ async function recoverPoolJournal(
           offset = dataEnd;
           previousEnd = end;
         }
-        images.set(image.backing, bytes);
+        images.set(image.backing, { bytes, size });
       }
       if (offset !== frame.data.byteLength)
         throw corrupt(name, 'contains unexpected overflow bytes');
@@ -1493,7 +1498,8 @@ async function recoverPoolJournal(
     for (const entry of [...entries.values()].sort(compareStoredEntries)) {
       if (entry.type !== 'file') continue;
       const image = images.get(entry.backing);
-      if (image !== undefined) await writeAtomicDataFile(data, entry.backing, image);
+      if (image !== undefined)
+        await writeAtomicDataFile(data, entry.backing, image.bytes.subarray(0, image.size));
       else await data.getFileHandle(entry.backing);
     }
     const journal = await writeEmptyPoolJournal(database);
