@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { sha256File } from '../../../../third-party/tools/source-fetch-core.mts';
-import { runCacheProducer } from './cache-producer.mts';
+import { cacheProfile, runCacheProducer } from './cache-producer.mts';
 
 const root = path.resolve(import.meta.dir, '../../../../..');
 const engine = path.join(root, 'target/oliphaunt-wasix/engine/windows-x64-msvc');
@@ -28,6 +28,28 @@ function run(command: string[]) {
 }
 const wine = '/usr/lib/wine/wine64';
 run([wine, 'cmd', '/c', 'exit', '0']);
+let wineMask: number | undefined;
+async function produce(guest: Buffer, digest: string, emulated: boolean) {
+  const command = [
+    ...(emulated ? ['qemu-x86_64', '-cpu', 'Penryn'] : []),
+    wine,
+    'cache-producer.exe',
+  ];
+  const options = { cwd: work, env: { ...env, WINELOADERNOEXEC: '1' } };
+  const log = await runCacheProducer([...command, 'write'], options);
+  assert.match(log, /native_deserialize=PASS/);
+  const cache = readFileSync(path.join(work, 'cache.bin'));
+  const mask = cacheProfile(cache, guest);
+  if (emulated) assert.equal(mask, 0xe, 'expected Penryn SSE4.1 cache');
+  assert(log.includes('cpu_mask=0x' + mask.toString(16) + ' '), 'writer CPU profile differs');
+  const read = await runCacheProducer([...command, 'read'], options);
+  assert.match(read, /native_deserialize=PASS/, 'fresh-process native cache reader');
+  assert(read.includes('cpu_mask=0x' + mask.toString(16) + ' '), 'reader CPU profile differs');
+  const file = path.join(output, digest + (mask === 0x1000e ? '.cet.bin' : '.bin'));
+  // Never replace the qualified Penryn output with a second baseline.
+  if (emulated || mask === 0x1000e) writeFileSync(file, cache);
+  return { mask, cacheSha256: sha256File(path.join(work, 'cache.bin')), bytes: cache.length };
+}
 const receipts = [];
 const products = Bun.argv.slice(2);
 assert(
@@ -58,46 +80,21 @@ for (const product of products) {
     assert(input && destination, 'incomplete AOT producer input');
     const guest = readFileSync(input);
     copyFileSync(input, path.join(work, 'guest.wasm'));
-    const log = await runCacheProducer(
-      ['qemu-x86_64', '-cpu', 'Penryn', wine, 'cache-producer.exe', 'write'],
-      { cwd: work, env: { ...env, WINELOADERNOEXEC: '1' } },
-    );
-    assert.match(log, /cpu_mask=0xe /, 'the baseline must come from a real emulated SSE4.1 CPU');
-    assert.match(log, /native_deserialize=PASS/);
-    const cache = readFileSync(path.join(work, 'cache.bin'));
-    let wireLength = 0,
-      offset = 0,
-      shift = 0;
-    while (offset < 10) {
-      const byte = cache[offset++];
-      wireLength += (byte & 127) * 2 ** shift;
-      if (!(byte & 128)) break;
-      shift += 7;
-    }
-    assert(Number.isSafeInteger(wireLength));
-    assert(cache.length - offset - wireLength >= 20, 'missing native cache');
-    assert.deepEqual(
-      cache.subarray(offset, offset + wireLength),
-      guest,
-      'native cache guest identity',
-    );
-    assert.equal(cache.readUInt32LE(offset + wireLength), 0xc0de0689, 'pinned native cache format');
-    assert.equal(cache.readUInt32LE(offset + wireLength + 8), 0xe, 'unmodified SSE4.1 CPU profile');
     const digest = sha256File(input);
-    const file = path.join(output, `${digest}.bin`);
-    writeFileSync(file, cache);
-    const read = await runCacheProducer(
-      ['qemu-x86_64', '-cpu', 'Penryn', wine, 'cache-producer.exe', 'read'],
-      { cwd: work, env: { ...env, WINELOADERNOEXEC: '1' } },
+    const baseline = await produce(guest, digest, true);
+    // Probe the actual DLL once per host. If Wine also runs on a baseline
+    // CPU, only a CET-capable Windows producer can finish this candidate.
+    let cet = null;
+    if (wineMask !== 0xe) {
+      const native = await produce(guest, digest, false);
+      wineMask ??= native.mask;
+      assert.equal(native.mask, wineMask, 'inconsistent Wine CPU profile');
+      if (native.mask === 0x1000e) cet = native;
+    }
+    receipts.push({ product, moduleSha256: digest, ...baseline, cet });
+    console.log(
+      `Windows AOT ${product}: ${path.basename(input)} (SSE4.1 via Penryn, CET via ${cet ? 'Wine' : 'Windows'})`,
     );
-    assert.match(read, /native_deserialize=PASS/, 'fresh-process native cache reader');
-    receipts.push({
-      product,
-      moduleSha256: digest,
-      cacheSha256: sha256File(file),
-      bytes: cache.length,
-    });
-    console.log(`SSE4.1 AOT ${product}: ${path.basename(input)}`);
   }
 }
 writeFileSync(
@@ -108,6 +105,7 @@ writeFileSync(
       dllSha256: source.dllSha256,
       cpu: 'Penryn',
       nativeCpuMask: '0xe',
+      cetSource: wineMask === 0x1000e ? 'wine' : 'windows',
       modules: receipts,
     },
     null,

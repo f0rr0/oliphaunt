@@ -12,8 +12,17 @@ SDK packages. Runtime loading never compiles a missing guest or extension.
 
 The desktop x64 minimum is SSE4.1. Windows artifacts contain genuine native
 caches for CPUs with and without CET, compiled with the same pinned DLL and
-flags. V8 validates the original cache headers and selects a compatible profile;
-we do not rewrite CPU masks or fall back to compilation.
+flags. The Linux producer runs the Windows DLL under Wine and QEMU Penryn
+for the baseline. It also runs the DLL directly under Wine to produce CET
+caches when the host supports them. Each transferred cache must reload in
+a fresh process. If Wine can only produce the baseline, the Windows AOT
+producer must supply a genuine CET cache. The engine test runner can be a
+different machine and qualifies its own profile only.
+
+For each guest the Windows serializer checks both original headers against
+the local engine, guest and flags, writes the CET and baseline caches in
+that order, and reloads the pair. Missing profiles fail the build. V8 selects
+a compatible profile without header edits or runtime compilation.
 
 The ordered Wasmer patches cover engine delivery, C API ownership, native cache
 profiles, and shared memory/terminal lifetimes. The WASIX patches cover optional

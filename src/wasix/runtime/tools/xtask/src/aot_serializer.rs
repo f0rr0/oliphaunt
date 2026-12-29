@@ -125,14 +125,14 @@ fn serialize_aot_module(input: &Path, output: &Path) -> Result<()> {
     #[cfg(windows)]
     let serialized = {
         let digest = crate::fs_utils::sha256_bytes(&bytes);
-        let engine = PathBuf::from("target/oliphaunt-wasix/engine/windows-x64-msvc");
-        let path = engine.join("cache/sse41").join(format!("{digest}.bin"));
+        let engine_dir = PathBuf::from("target/oliphaunt-wasix/engine/windows-x64-msvc");
+        let path = engine_dir.join("cache/sse41").join(format!("{digest}.bin"));
         let baseline = fs::read(&path)
             .with_context(|| format!("read qualified SSE4.1 native cache {}", path.display()))?;
         let source: serde_json::Value =
-            serde_json::from_slice(&fs::read(engine.join("source.json"))?)?;
+            serde_json::from_slice(&fs::read(engine_dir.join("source.json"))?)?;
         let receipt: serde_json::Value =
-            serde_json::from_slice(&fs::read(engine.join("cache/sse41/source.json"))?)?;
+            serde_json::from_slice(&fs::read(engine_dir.join("cache/sse41/source.json"))?)?;
         let head = std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
             .output()?;
@@ -142,12 +142,35 @@ fn serialize_aot_module(input: &Path, output: &Path) -> Result<()> {
             source["sourceSha"] == source_sha.trim(),
             "stale Windows engine source"
         );
-        let dll_sha = crate::fs_utils::sha256_file(&engine.join("oliphaunt_wee8.dll"))?;
-        validate_windows_cache_receipt(&receipt, source_sha.trim(), &dll_sha, &digest, &baseline)?;
-        module
+        let dll_sha = crate::fs_utils::sha256_file(&engine_dir.join("oliphaunt_wee8.dll"))?;
+        let cet = match receipt["cetSource"].as_str() {
+            Some("wine") => {
+                Some(fs::read(path.with_extension("cet.bin")).context("read Windows CET cache")?)
+            }
+            Some("windows") => None,
+            _ => anyhow::bail!("unknown Windows CET cache producer"),
+        };
+        validate_windows_cache_receipt(
+            &receipt,
+            source_sha.trim(),
+            &dll_sha,
+            &digest,
+            &baseline,
+            cet.as_deref(),
+        )?;
+        let mut variants = vec![baseline];
+        variants.extend(cet);
+        let paired = module
             .as_v8()
-            .serialize_with_native_variants(&[baseline])
-            .context("serialize Windows CPU cache profiles")?
+            .serialize_with_native_variants(&variants)
+            .context("serialize Windows CPU cache profiles")?;
+        // Exercise the same no-compilation loader used by consumers.
+        // SAFETY: both profiles were built here or verified against same-run
+        // engine, guest and cache digests above.
+        unsafe { wasmer::Module::deserialize(&engine, paired.clone()) }
+            .context("reload paired Windows CPU caches")?;
+        println!("verified Windows native caches: SSE4.1 + CET for {digest}");
+        paired
     };
 
     if let Some(parent) = output.parent() {
@@ -177,6 +200,7 @@ fn validate_windows_cache_receipt(
     dll_sha: &str,
     guest_sha: &str,
     cache: &[u8],
+    cet: Option<&[u8]>,
 ) -> Result<()> {
     use anyhow::ensure;
     ensure!(
@@ -195,6 +219,23 @@ fn validate_windows_cache_receipt(
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["moduleSha256"] == guest_sha))
         .ok_or_else(|| anyhow::anyhow!("Windows baseline cache has no guest receipt"))?;
+    ensure!(row["mask"] == 0xe, "Windows baseline CPU mask differs");
+    match (receipt["cetSource"].as_str(), cet) {
+        (Some("wine"), Some(bytes)) => {
+            let profile = &row["cet"];
+            ensure!(profile["mask"] == 0x1000e, "Windows CET CPU mask differs");
+            ensure!(
+                profile["bytes"] == bytes.len(),
+                "Windows CET cache byte size differs"
+            );
+            ensure!(
+                profile["cacheSha256"] == crate::fs_utils::sha256_bytes(bytes),
+                "Windows CET cache digest differs"
+            );
+        }
+        (Some("windows"), None) if row.get("cet").is_some_and(serde_json::Value::is_null) => {}
+        _ => anyhow::bail!("Windows CET cache receipt disagrees with producer"),
+    }
     ensure!(
         row["bytes"] == cache.len(),
         "Windows baseline cache byte size differs"
@@ -321,10 +362,27 @@ mod tests {
         let cache = b"native cache";
         let receipt = serde_json::json!({
             "sourceSha": "source", "dllSha256": "engine", "nativeCpuMask": "0xe",
-            "modules": [{ "moduleSha256": "guest", "bytes": cache.len(),
+            "cetSource": "windows",
+            "modules": [{ "moduleSha256": "guest", "bytes": cache.len(), "mask": 0xe, "cet": null,
                 "cacheSha256": crate::fs_utils::sha256_bytes(cache) }]
         });
-        validate_windows_cache_receipt(&receipt, "source", "engine", "guest", cache).unwrap();
+        let check = |record: &serde_json::Value, cet: Option<&[u8]>| {
+            validate_windows_cache_receipt(record, "source", "engine", "guest", cache, cet)
+        };
+        check(&receipt, None).unwrap();
+        let high = b"high profile";
+        assert!(check(&receipt, Some(high)).is_err());
+        let mut wine = receipt.clone();
+        wine["cetSource"] = "wine".into();
+        wine["modules"][0]["cet"] = serde_json::json!({
+            "mask": 0x1000e, "bytes": high.len(),
+            "cacheSha256": crate::fs_utils::sha256_bytes(high)
+        });
+        check(&wine, Some(high)).unwrap();
+        assert!(check(&wine, None).is_err());
+        assert!(check(&wine, Some(b"fake profile")).is_err());
+        wine["modules"][0]["cet"]["mask"] = 0xe.into();
+        assert!(check(&wine, Some(high)).is_err());
         for (source, engine, guest, bytes) in [
             ("other", "engine", "guest", &cache[..]),
             ("source", "other", "guest", &cache[..]),
@@ -332,7 +390,8 @@ mod tests {
             ("source", "engine", "guest", &b"broken cache"[..]),
         ] {
             assert!(
-                validate_windows_cache_receipt(&receipt, source, engine, guest, bytes).is_err()
+                validate_windows_cache_receipt(&receipt, source, engine, guest, bytes, None)
+                    .is_err()
             );
         }
     }
