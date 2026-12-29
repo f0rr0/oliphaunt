@@ -24,6 +24,10 @@ if (mode === 'prepare') {
     .trim()
     .split('\n');
   assert(events.indexOf('cargo-0') < events.indexOf('npm-before-1'));
+  if (scenario === 'abort-during-admission') {
+    assert.deepEqual(events, ['cargo-0', 'npm-before-1', 'npm-admit']);
+    process.exit(0);
+  }
   if (scenario.startsWith('auth-')) {
     assert.deepEqual(events, ['cargo-0', 'npm-before-1', 'npm-admit', 'npm-push']);
     const output = readFileSync(path.join(root, 'result'), 'utf8');

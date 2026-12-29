@@ -2,6 +2,7 @@
 set -euo pipefail
 admission="$1"
 transport_timeout="$2"
+abort_file="${3:-}"
 bash tools/dev/bun.sh tools/release/publication-consumer-proof.mts admit-npm "$admission"
 tarball="$(jq -r .tarball "$admission")"
 registry="$(jq -r .registry "$admission")"
@@ -12,6 +13,11 @@ if [[ "$remaining" -lt 30 || "$seconds" -lt 1 ]]; then
   exit 1
 fi
 if [[ "$seconds" -gt "$remaining" ]]; then seconds="$remaining"; fi
+# A peer may have failed while we verified the consumer proof.
+if [[ -n "$abort_file" && -f "$abort_file" ]]; then
+  echo 'peer registry lane failed during npm admission' >&2
+  exit 1
+fi
 status=0
 NPM_CONFIG_FETCH_RETRIES=0 "$transport_timeout" --kill-after=5s "${seconds}s" \
   npm publish "$tarball" --access public --provenance --registry "$registry" 2>&1 | tee "$admission.log" || status=$?

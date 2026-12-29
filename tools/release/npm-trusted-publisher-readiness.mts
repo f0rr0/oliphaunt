@@ -26,7 +26,8 @@ export async function verifyNpmTrustedPublishers({
   deadlineEpochSeconds = Math.floor(nowImpl() / 1000) + 360,
 }) {
   const result = { published: [], authorized: [] };
-  const request = async (url, options, context) => {
+  const missing = [];
+  const request = async (url, options, context, { packageExchange = false } = {}) => {
     const remaining = deadlineEpochSeconds * 1000 - nowImpl();
     if (remaining <= 0) throw new Error(`npm trust preflight deadline reached: ${context}`);
     let response;
@@ -41,6 +42,7 @@ export async function verifyNpmTrustedPublishers({
     }
     if (!response.ok) {
       await response.body?.cancel();
+      if (packageExchange && response.status === 404) return undefined;
       throw new Error(
         `${context}: HTTP ${response.status}; audit the package's trusted publisher; ` +
           'unused rules expire after two days and must be recreated before their first OIDC publish',
@@ -81,7 +83,12 @@ export async function verifyNpmTrustedPublishers({
       `${REGISTRY}/-/npm/v1/oidc/token/exchange/package/${encodeURIComponent(carrier.name)}`,
       { method: 'POST', headers: { Authorization: `Bearer ${github.value}` } },
       `npm trusted publisher for ${carrier.name}@${carrier.version}`,
+      { packageExchange: true },
     );
+    if (exchanged === undefined) {
+      missing.push(`${carrier.name}@${carrier.version}`);
+      continue;
+    }
     // Match the pinned npm CLI's exchange contract: it consumes response.token.
     // This probe discards the credential; publishing obtains a fresh one, so
     // descriptive token_type/expiry metadata cannot prove that later publish.
@@ -91,6 +98,10 @@ export async function verifyNpmTrustedPublishers({
       );
     result.authorized.push(carrier.name);
   }
+  if (missing.length)
+    throw new Error(
+      `npm trusted publisher exchange returned HTTP 404 for ${missing.join(', ')}. Audit the trusted publishers for these packages.`,
+    );
   return result;
 }
 
