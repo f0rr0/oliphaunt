@@ -132,6 +132,8 @@ tasks:
       - /src/wasix/postgres-tools/ts/tools/package.mts
       - /src/wasix/postgres-tools/ts/tools/wasix-tools-typescript-package.mts
       - /src/wasix/runtime/tools/download-assets.sh
+      - /src/wasix/runtime/engine/{package.mts,contract.mts,source.toml}
+      - /src/third-party/tools/source-{fetch-core,archive}.mts
       - /src/wasix/runtime/tools/wasix-cargo-artifact-contract.mts
       - /tools/packaging/**/*
       - /src/database-resources/contracts/**/*

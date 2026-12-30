@@ -8,7 +8,7 @@ import {
 } from '../../src/database-resources/contracts/native-manifest.mts';
 import { createDeterministicTar } from './cargo-source-package.mts';
 import { extractPortableArchiveTree, releaseZstdCompressSync } from './portable-archive.mts';
-import { packageAotSpec, packageSpec } from './wasix-cargo-payload.mts';
+import { aotPayloadPartParent, packageAotSpec, packageSpec } from './wasix-cargo-payload.mts';
 import { preparePackagedCargoTestClosure } from './cargo-package-test-closure.mts';
 import { WASIX_AOT_ENGINE } from '../../src/wasix/runtime/tools/wasix-aot-manifest.mts';
 
@@ -195,6 +195,9 @@ for (const [owner, kind, artifact] of [
     packages.map(({ name }) => name),
     [`${name}-part-001`, `${name}-part-002`, name],
   );
+  assert.equal(aotPayloadPartParent(packages[0].name), name);
+  assert.equal(aotPayloadPartParent(`${name}-part-000`), null);
+  assert.equal(aotPayloadPartParent(`${name.replace(target, triple)}-part-001`), null);
   const parent = packages.at(-1);
   const buildDependencies = Bun.TOML.parse(readFileSync(parent.manifestPath, 'utf8'))[
     'build-dependencies'

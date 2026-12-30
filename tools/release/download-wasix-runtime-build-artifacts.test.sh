@@ -21,6 +21,9 @@ printf '#!%s\n' "$TEST_REAL_BASH" > "$scratch/bin/bash"
 cat >> "$scratch/bin/bash" <<'SH'
 if [ "$1" = .github/scripts/download-build-artifacts.sh ]; then
   printf '%s\n' bash "$@" >> "$CAPTURE_PATH"
+  if [[ "${!#}" = liboliphaunt-wasix-windows-engine ]]; then
+    bun tools/release/download-wasix-runtime-build-artifacts.test.mts engine "$4" || exit 1
+  fi
   exit "${DOWNLOAD_FAILURE:-0}"
 fi
 exec "$TEST_REAL_BASH" "$@"
@@ -49,15 +52,16 @@ case "$url" in
 esac
 SH
 chmod +x "$scratch/bin/"*
-export PATH="$scratch/bin:$PATH" CAPTURE_PATH="$scratch/commands"
+export PATH="$scratch/bin:$PATH" CAPTURE_PATH="$scratch/commands" TMPDIR="$scratch"
 AOT_TARGETS=$(bun tools/release/download-wasix-runtime-build-artifacts.test.mts targets | sed 's/^/aot-/')
 export AOT_TARGETS
-for mode in frozen selected failed public corrupt; do
+for mode in frozen selected failed stale public corrupt; do
   : > "$CAPTURE_PATH"
-  unset CI_RUN_ID DOWNLOAD_FAILURE CORRUPT
+  unset CI_RUN_ID DOWNLOAD_FAILURE CORRUPT STALE_ENGINE
   case "$mode" in
     frozen) export CI_RUN_ID=30358387218;;
     failed) export CI_RUN_ID=77 DOWNLOAD_FAILURE=17;;
+    stale) export STALE_ENGINE=1;;
     corrupt) export CORRUPT=1;;
   esac
   status=0
@@ -68,6 +72,7 @@ for mode in frozen selected failed public corrupt; do
   fi
   case "$mode" in
     failed) test "$status" = 17;;
+    stale) test "$status" != 0; grep -q 'qualified source commit' "$scratch/log"; mode=failed;;
     corrupt) test "$status" != 0; mode=failed;;
     *) [ "$status" = 0 ] || { cat "$scratch/log"; exit 1; };;
   esac

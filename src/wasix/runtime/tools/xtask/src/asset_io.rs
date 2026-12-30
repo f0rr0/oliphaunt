@@ -226,7 +226,11 @@ fn rollback_promotions(prepared: &mut [PreparedPromotion], before: usize) {
     }
 }
 
-fn install_downloaded_artifacts(download_dir: &Path, targets: &[String]) -> Result<()> {
+fn install_downloaded_artifacts(
+    download_dir: &Path,
+    targets: &[String],
+    windows_engine_crates: Option<&str>,
+) -> Result<()> {
     validate_downloaded_artifacts(download_dir, targets)?;
     let mut entries = vec![(
         download_dir.join(GENERATED_ASSETS_DIR),
@@ -238,7 +242,34 @@ fn install_downloaded_artifacts(download_dir: &Path, targets: &[String]) -> Resu
             generated_aot_dir(target),
         ));
     }
+    if let Some(crates) = windows_engine_crates {
+        ensure!(
+            targets.iter().any(|t| t == "x86_64-pc-windows-msvc"),
+            "Windows engine requires a Windows AOT target"
+        );
+        for dir in windows_engine_directories(crates)? {
+            entries.push((download_dir.join(&dir), dir));
+        }
+    }
     promote_directories_transactionally(&entries)
+}
+
+// Only ignored generated subdirectories are replaceable. The checked-in Cargo
+// manifests, build scripts and all unrelated checkout files stay in place.
+fn windows_engine_directories(crates: &str) -> Result<Vec<PathBuf>> {
+    let root = Path::new("src/wasix/runtime/engine/crates");
+    let mut dirs = vec![
+        PathBuf::from("target/oliphaunt-wasix/engine/windows-x64-msvc"),
+        root.join("wasmer/prebuilt"),
+    ];
+    for name in crates.split(',') {
+        ensure!(
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "invalid engine crate name: {name}"
+        );
+        dirs.push(root.join(name).join("upstream"));
+    }
+    Ok(dirs)
 }
 
 pub(super) fn ensure_aot_manifest_matches_source_lane(
@@ -335,7 +366,11 @@ pub(super) fn import_downloaded_assets(args: &[String]) -> Result<()> {
         ensure_supported_aot_target(target)?;
         normalize_downloaded_aot_artifact(target, &directory.join(generated_aot_dir(target)))?;
     }
-    install_downloaded_artifacts(directory, &targets)?;
+    install_downloaded_artifacts(
+        directory,
+        &targets,
+        value_after(args, "--windows-engine-crates"),
+    )?;
     for target in targets {
         install_local_assets_for_target(&target)?;
     }
@@ -361,6 +396,20 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn engine_installation_is_confined_to_generated_directories() {
+        let paths = windows_engine_directories("wasmer,virtual-fs").unwrap();
+        assert!(paths.contains(&PathBuf::from(
+            "src/wasix/runtime/engine/crates/virtual-fs/upstream"
+        )));
+        assert!(paths.contains(&PathBuf::from(
+            "src/wasix/runtime/engine/crates/wasmer/prebuilt"
+        )));
+        for invalid in ["", "wasmer,", "..", "../escape", "other/dir", r"other\dir"] {
+            assert!(windows_engine_directories(invalid).is_err());
+        }
     }
 
     #[test]

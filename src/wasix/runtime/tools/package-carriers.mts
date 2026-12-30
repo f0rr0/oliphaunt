@@ -26,6 +26,7 @@ import {
 import { main as checkWasixReleaseAssets } from './check-release-assets.mts';
 import { packageWasixCargoArtifacts } from './package_liboliphaunt_wasix_cargo_artifacts.mts';
 import {
+  AOT_PACKAGES,
   WASIX_CARGO_ARTIFACT_SCHEMA,
   publicCargoPackageNames as wasixPublicCargoPackageNames,
 } from './wasix-cargo-artifact-contract.mts';
@@ -184,8 +185,7 @@ export function validateWasixCargoArtifacts(outputDir) {
     new Set(packages.map((row) => row.name).filter(isEnginePayloadPart)),
     new Set(engineParts),
   );
-  for (const parentName of expectedBaseCrates) {
-    if (!parentName.startsWith('liboliphaunt-wasix-aot-')) continue;
+  for (const parentName of Object.values(AOT_PACKAGES)) {
     const parent = packages.find((row) => row.name === parentName);
     const manifest = Bun.TOML.parse(readFileSync(parent.manifestPath, 'utf8'));
     const declaredParts = Object.keys(manifest['build-dependencies'] ?? {}).filter(

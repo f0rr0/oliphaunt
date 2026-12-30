@@ -109,6 +109,11 @@ test('freezes a closed engine family, rejects mixed inputs, and reconstructs eve
     'frozen carriers must be reproducible',
   );
 
+  // The extracted consumer runs outside the checkout. Keep its Rust toolchain pin.
+  cpSync(
+    path.resolve(import.meta.dir, '../../../../rust-toolchain.toml'),
+    path.join(root, 'rust-toolchain.toml'),
+  );
   const consumer = path.join(root, 'consumer');
   const carrier = packages.find((row) => row.name === ENGINE_PAYLOAD_PACKAGE);
   const manifest = preparePackagedCargoTestClosure({

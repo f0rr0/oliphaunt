@@ -13,7 +13,12 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fitCargoPayloadParts, packageGeneratedCargoSource } from './cargo-source-package.mts';
+import { supportsAotPayloadParts } from '../../src/wasix/runtime/tools/wasix-cargo-artifact-contract.mts';
+import {
+  CARGO_PACKAGE_SIZE_LIMIT_BYTES,
+  fitCargoPayloadParts,
+  packageGeneratedCargoSource,
+} from './cargo-source-package.mts';
 import {
   assertReleaseNoticesInArchive,
   assertReleaseNoticesInDirectory,
@@ -23,7 +28,6 @@ import {
 } from './release-notices.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const CRATES_IO_MAX_BYTES = 10 * 1024 * 1024;
 function fail(message) {
   throw new Error(message);
 }
@@ -119,7 +123,7 @@ export function cargoPackage(crateDir, targetDir) {
 
 export function validateCrateSize(cratePath) {
   const size = statSync(cratePath).size;
-  if (size > CRATES_IO_MAX_BYTES) {
+  if (size > CARGO_PACKAGE_SIZE_LIMIT_BYTES) {
     fail(
       `${rel(cratePath)} is ${size} bytes, above the crates.io 10 MiB package limit; reduce the WASIX Cargo payload before publishing`,
     );
@@ -160,16 +164,13 @@ function freezeSpec(
 }
 
 export function aotPayloadPartParent(name) {
-  return (
-    name.match(
-      /^(liboliphaunt-wasix-aot-x86_64-pc-windows-msvc|oliphaunt-wasix-tools-aot-x86_64-pc-windows-msvc)-part-(?!000)[0-9]{3}$/u,
-    )?.[1] ?? null
-  );
+  const parent = /^(.+)-part-(?!000)[0-9]{3}$/u.exec(name)?.[1];
+  return parent && supportsAotPayloadParts(parent) ? parent : null;
 }
 
 /** Preserve the AOT facade; Cargo privately reconstructs oversized V8 payloads. */
 export function packageAotSpec(spec, options) {
-  if (spec.target !== 'x86_64-pc-windows-msvc') return [packageSpec(spec, options)];
+  if (!supportsAotPayloadParts(spec.name, spec.target)) return [packageSpec(spec, options)];
   const { version, sourceRoot, cargoTargetDir, transformManifest } = options;
   const crateDir = copyPackageSource(spec, sourceRoot, version, transformManifest);
   const probe = (directory) =>
@@ -179,7 +180,7 @@ export function packageAotSpec(spec, options) {
       { packageSizeLimitBytes: Number.MAX_SAFE_INTEGER },
     );
   const candidate = probe(crateDir);
-  if (statSync(candidate).size <= CRATES_IO_MAX_BYTES) {
+  if (statSync(candidate).size <= CARGO_PACKAGE_SIZE_LIMIT_BYTES) {
     return [freezeSpec(spec, crateDir, options, candidate)];
   }
   const payloadRoot = path.join(crateDir, spec.payloadDirName);

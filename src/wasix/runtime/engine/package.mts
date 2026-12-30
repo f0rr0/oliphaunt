@@ -3,8 +3,8 @@ import { cpSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from
 import path from 'node:path';
 import {
   fitCargoPayloadParts,
-  packageGeneratedCargoSource,
   packagedCargoManifestText,
+  packageGeneratedCargoSource,
 } from '../../../../tools/packaging/cargo-source-package.mts';
 import { canonicalGzipSync } from '../../../../tools/packaging/portable-archive.mts';
 import { releaseProfilePackageLicense } from '../../../../tools/packaging/release-notices.mts';
@@ -16,23 +16,10 @@ import { ENGINE_PAYLOAD_PACKAGE, ENGINE_SOURCE_CRATES } from './contract.mts';
 const OWNER = path.join(ROOT, 'src/wasix/runtime/engine');
 const DLL = 'oliphaunt_wee8.dll';
 
-/** Freeze qualified sources and engine bytes; this step never builds the engine. */
-export function packageEngine({
-  sourceRoot,
-  outputDir,
-  version,
-  engineDir = path.join(ROOT, 'target/oliphaunt-wasix/engine/windows-x64-msvc'),
-  cratesDir = path.join(OWNER, 'crates'),
-  expectedSourceSha = process.env.RELEASE_ARTIFACT_SHA ??
-    Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: ROOT }).stdout.toString().trim(),
-}: {
-  sourceRoot: string;
-  outputDir: string;
-  version: string;
-  engineDir?: string;
-  cratesDir?: string;
-  expectedSourceSha?: string;
-}) {
+const ENGINE_DIR = 'target/oliphaunt-wasix/engine/windows-x64-msvc';
+const CRATES_DIR = 'src/wasix/runtime/engine/crates';
+
+function verifyEngine(engineDir: string, cratesDir: string, expectedSourceSha: string) {
   const receipt = JSON.parse(readFileSync(path.join(engineDir, 'source.json'), 'utf8'));
   assert.equal(
     receipt.sourceSha,
@@ -61,7 +48,35 @@ export function packageEngine({
       `${name}: qualified patched source digest`,
     );
   }
+  return receipt;
+}
 
+if (import.meta.main) {
+  const [mode, payload, sha] = Bun.argv.slice(2);
+  assert(mode === '--verify-download' && payload && sha, 'expected --verify-download DIR SHA');
+  verifyEngine(path.join(payload, ENGINE_DIR), path.join(payload, CRATES_DIR), sha);
+  // Use the trusted contract, never names supplied by an artifact.
+  console.log(ENGINE_SOURCE_CRATES.join(','));
+}
+
+/** Freeze qualified sources and engine bytes; this step never builds the engine. */
+export function packageEngine({
+  sourceRoot,
+  outputDir,
+  version,
+  engineDir = path.join(ROOT, ENGINE_DIR),
+  cratesDir = path.join(ROOT, CRATES_DIR),
+  expectedSourceSha = process.env.RELEASE_ARTIFACT_SHA ??
+    Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: ROOT }).stdout.toString().trim(),
+}: {
+  sourceRoot: string;
+  outputDir: string;
+  version: string;
+  engineDir?: string;
+  cratesDir?: string;
+  expectedSourceSha?: string;
+}) {
+  const receipt = verifyEngine(engineDir, cratesDir, expectedSourceSha);
   const packages = [];
   function freeze(name: string, profile: string, existingCrate?: string) {
     const manifestPath = path.join(sourceRoot, name, 'Cargo.toml');
