@@ -20,7 +20,7 @@ public data class AdmissionLimits(
     }
 }
 
-// More admitted work absorbs bursts while retaining more input; preserve the existing default.
+// Bound waiting input without introducing another PostgreSQL execution lane.
 private val defaultAdmissionLimits = AdmissionLimits(64, 128L * 1024 * 1024)
 
 public data class PostgresStartupGuc(
@@ -224,7 +224,7 @@ public class PostgresException(
 
 public class OliphauntDatabase private constructor(
     private val session: OliphauntSession,
-    private val admissionLimits: AdmissionLimits?,
+    private val admissionLimits: AdmissionLimits,
 ) {
     private sealed interface TransactionCompletion {
         data object Active : TransactionCompletion
@@ -301,10 +301,7 @@ public class OliphauntDatabase private constructor(
     public val isClosed: Boolean get() = closed
 
     public suspend fun execProtocolRaw(request: ByteArray): ByteArray {
-        val (admission, ownedRequest) = admitPreparedOperation(null) { retain ->
-            retain(request.size.toLong())
-            request.copyOf()
-        }
+        val (admission, ownedRequest) = admitPreparedOperation(null) { FrontendRequest(request.size.toLong()) { request.copyOf() } }
         return execProtocolRawOwned(admission, ownedRequest)
     }
 
@@ -312,10 +309,7 @@ public class OliphauntDatabase private constructor(
         request: ByteArray,
         onChunk: (ByteArray) -> Unit,
     ) {
-        val (admission, ownedRequest) = admitPreparedOperation(null) { retain ->
-            retain(request.size.toLong())
-            request.copyOf()
-        }
+        val (admission, ownedRequest) = admitPreparedOperation(null) { FrontendRequest(request.size.toLong()) { request.copyOf() } }
         execProtocolRawStreamOwned(admission, ownedRequest, onChunk)
     }
 
@@ -336,14 +330,7 @@ public class OliphauntDatabase private constructor(
                 ensureOpenLocked()
                 if (activeTransaction != null) throw OliphauntException(sessionPinnedMessage)
                 // BEGIN is ordinary work; its completion releases before the callback.
-                val operation = if (admissionLimits == null) {
-                    enqueueOperationLocked()
-                } else {
-                    enqueuePreparedOperationLocked { retain ->
-                        retain("BEGIN".length.toLong() * 3 + 6)
-                        ByteArray(0)
-                    }.first
-                }
+                val operation = enqueueOrdinaryLocked(simpleQueryRequest("BEGIN").allowance)
                 val allocated = nextTransactionToken
                 nextTransactionToken = if (nextTransactionToken == Long.MAX_VALUE) 1L else nextTransactionToken + 1
                 val lease = TransactionLease()
@@ -513,7 +500,7 @@ public class OliphauntDatabase private constructor(
         try {
             session.cancel()
         } finally {
-            finishCancellationAdmission()
+            withContext(NonCancellable) { finishCancellationAdmission() }
         }
     }
 
@@ -766,13 +753,11 @@ public class OliphauntDatabase private constructor(
     }
 
     internal suspend fun <T> runTypedOperation(
-        prepare: ((Long) -> Unit, Boolean) -> ByteArray,
+        prepare: () -> FrontendRequest,
         transactionToken: Long?,
         parser: (ByteArray) -> Pair<T, ReadyStatus>,
     ): T {
-        val (admission, request) = admitPreparedOperation(transactionToken) { retain ->
-            prepare(retain, admissionLimits != null)
-        }
+        val (admission, request) = admitPreparedOperation(transactionToken, prepare)
         return runAdmitted(admission) {
             ensureAdmittedOperationUsable()
             val response =
@@ -1089,38 +1074,60 @@ public class OliphauntDatabase private constructor(
         }
     }
 
-    private suspend fun admitOperation(transactionToken: Long?): Admission = admitPreparedOperation(transactionToken) { ByteArray(0) }.first
-
-    // Reserve before encoding; keep the input charged through its ordered completion.
-    private suspend fun admitPreparedOperation(
-        transactionToken: Long?,
-        prepare: ((Long) -> Unit) -> ByteArray,
-    ): Pair<Admission, ByteArray> = stateMutex.withLock {
+    private suspend fun admitOperation(transactionToken: Long?): Admission = stateMutex.withLock {
         ensureNoProtocolStreamCallbackReentry()
         ensureOpenLocked()
         ensureTransactionAccessLocked(transactionToken)
-        enqueuePreparedOperationLocked(prepare)
+        enqueueOrdinaryLocked()
     }
 
-    private suspend fun enqueuePreparedOperationLocked(prepare: ((Long) -> Unit) -> ByteArray): Pair<Admission, ByteArray> {
+    private suspend fun enqueueOrdinaryLocked(bytes: Long = 0): Admission {
         pendingOperations.entries.removeAll { it.key.isCompleted }
-        val pendingBytes = pendingOperations.values.sum()
-        val byteLimit = (admissionLimits ?: defaultAdmissionLimits).highWaterMarkBytes
-        if (pendingOperations.size >= (admissionLimits ?: defaultAdmissionLimits).maxPendingOperations || pendingBytes >= byteLimit) {
-            throw OliphauntException("operation queue is full; wait for pending work to finish")
-        }
-        var retainedBytes = 0L
-        val request = prepare { bytes ->
-            require(bytes >= 0)
-            if (pendingOperations.isNotEmpty() && bytes > byteLimit - pendingBytes - retainedBytes) {
-                throw OliphauntException("operation queue is full; wait for pending work to finish")
+        if (pendingOperations.size >= admissionLimits.maxPendingOperations) throw queueFull()
+        checkAllowanceLocked(bytes, pendingOperations.isNotEmpty())
+        return enqueueOperationLocked().also { pendingOperations[it.completion] = bytes }
+    }
+
+    private fun checkAllowanceLocked(bytes: Long, hasOtherWork: Boolean) {
+        require(bytes >= 0)
+        val available = admissionLimits.highWaterMarkBytes - pendingOperations.values.sum()
+        if (hasOtherWork && (available <= 0 || bytes > available)) throw queueFull()
+    }
+
+    private fun queueFull() = OliphauntException("operation queue is full; wait for pending work to finish")
+
+    private suspend fun admitPreparedOperation(
+        transactionToken: Long?,
+        prepare: () -> FrontendRequest,
+    ): Pair<Admission, ByteArray> {
+        // Reserve queue order before touching a caller's List. Never run its accessors
+        // or encode a packet under the lifecycle lock needed by cancel and close.
+        val admission = admitOperation(transactionToken)
+        try {
+            val request = prepare()
+            stateMutex.withLock {
+                pendingOperations.entries.removeAll { it.key.isCompleted }
+                checkAllowanceLocked(request.allowance, pendingOperations.size > 1)
+                pendingOperations[admission.completion] = request.allowance
             }
-            require(bytes <= Long.MAX_VALUE - retainedBytes - pendingBytes) { "retained byte count overflow" }
-            retainedBytes += bytes
+            return admission to request.encode()
+        } catch (error: Throwable) {
+            val hasSuccessor = withContext(NonCancellable) {
+                stateMutex.withLock {
+                    pendingOperations.remove(admission.completion)
+                    val linked = admissionTail !== admission.completion
+                    if (!linked) admissionTail = admission.predecessor
+                    linked
+                }
+            }
+            if (hasSuccessor) admission.skip()
+            throw error
         }
-        val admission = enqueueOperationLocked()
-        pendingOperations[admission.completion] = retainedBytes
-        return admission to request
+    }
+
+    private fun Admission.skip() {
+        // A later admission that already references this node must still wait for its predecessor.
+        predecessor.invokeOnCompletion { completion.complete(Unit) }
     }
 
     private suspend fun enqueueOperationLocked(): Admission {
@@ -1206,11 +1213,7 @@ public class OliphauntDatabase private constructor(
             }
             currentCoroutineContext().ensureActive()
         } catch (error: Throwable) {
-            // A skipped node must remain behind its predecessor. Completing it
-            // immediately would let a later admission overtake active work.
-            admission.predecessor.invokeOnCompletion {
-                admission.completion.complete(Unit)
-            }
+            admission.skip()
             throw error
         }
 
@@ -1245,7 +1248,7 @@ public class OliphauntDatabase private constructor(
                     startupGucs = startupGucs,
                     extensions = validateGeneratedExtensionIds(extensions),
                 )
-            return OliphauntDatabase(engine.open(normalized), normalized.admission)
+            return OliphauntDatabase(engine.open(normalized), normalized.admission ?: defaultAdmissionLimits)
         }
 
         internal suspend fun restore(
@@ -1279,7 +1282,7 @@ public class OliphauntTransaction internal constructor(
     }
 
     internal suspend fun <T> runTypedOperation(
-        prepare: ((Long) -> Unit, Boolean) -> ByteArray,
+        prepare: () -> FrontendRequest,
         parser: (ByteArray) -> Pair<T, ReadyStatus>,
     ): T {
         ensureActiveHandle()

@@ -1307,6 +1307,44 @@ class OliphauntDatabaseTest {
     }
 
     @Test
+    fun preparationAllowsCancellationAndFailedPreparationPreservesFifo() = runTest {
+        val session = AdmissionOrderSession()
+        val database = OliphauntDatabase.open(EngineConfig(admission = AdmissionLimits(3, 1024)), TestEngine(session))
+        val first = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(1)) }
+        session.awaitFirstRaw()
+        lateinit var successor: Deferred<ByteArray>
+        val failure = IllegalStateException("caller refused to prepare input")
+        val parameters = object : AbstractList<QueryParam>() {
+            override val size: Int
+                get() {
+                    // Run synchronously until the first suspension to detect a held mutex
+                    // without a timed wait or a deadlocked test process.
+                    val cancellation = async(start = CoroutineStart.UNDISPATCHED) { database.cancel() }
+                    assertTrue(cancellation.isCompleted)
+                    successor = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(2)) }
+                    throw failure
+                }
+
+            override fun get(index: Int): QueryParam = error("unreachable")
+        }
+        try {
+            assertSame(failure, runCatching { database.query("SELECT 1", parameters) }.exceptionOrNull())
+            val replacement = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(3)) }
+            assertFalse(successor.isCompleted)
+            assertFalse(replacement.isCompleted)
+            assertEquals(listOf("raw:1", "cancel"), session.events)
+            session.releaseFirstRaw()
+            first.await()
+            successor.await()
+            replacement.await()
+            assertEquals(listOf("raw:1", "cancel", "raw:2", "raw:3"), session.events)
+        } finally {
+            session.releaseFirstRaw()
+            database.close()
+        }
+    }
+
+    @Test
     fun ordinaryCapacityIsReusableAndDoesNotBlockClose() = runTest {
         for (closeWhileFull in listOf(false, true)) {
             for (capacity in listOf(64, 2, 1)) {
@@ -1323,6 +1361,7 @@ class OliphauntDatabaseTest {
                 }
                 val failure = runCatching { database.execProtocolRaw(byteArrayOf(3)) }.exceptionOrNull()
                 assertTrue(assertNotNull(failure).message.orEmpty().contains("operation queue is full"))
+                assertFailsWith<OliphauntException> { database.transaction { error("saturated BEGIN") } }
                 val closing = if (closeWhileFull) async(start = CoroutineStart.UNDISPATCHED) { database.close() } else null
                 session.releaseFirstRaw()
                 assertContentEquals(byteArrayOf(1), first.await())
@@ -1550,7 +1589,7 @@ class OliphauntDatabaseTest {
     @Test
     fun rawStreamCallbackRejectsSameHandleReentryButAllowsCancellation() = runTest {
         val session = TestSession(commandResponse("OK"))
-        val database = OliphauntDatabase.open(EngineConfig(), TestEngine(session))
+        val database = OliphauntDatabase.open(EngineConfig(admission = AdmissionLimits(1, 1)), TestEngine(session))
         val failures = mutableListOf<Deferred<Throwable?>>()
         lateinit var cancellation: Deferred<Throwable?>
 

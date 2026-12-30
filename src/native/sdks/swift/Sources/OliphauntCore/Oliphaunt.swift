@@ -39,7 +39,7 @@ public struct OliphauntAdmissionLimits: Equatable, Sendable {
     }
 }
 
-// More admitted work absorbs bursts while retaining more input; preserve the existing default.
+// Bound waiting input without introducing another PostgreSQL execution lane.
 private let defaultAdmissionLimits = OliphauntAdmissionLimits(maxPendingOperations: 64, highWaterMarkBytes: 128 * 1024 * 1024)
 
 public struct OliphauntConfiguration: Equatable, Sendable {
@@ -64,6 +64,15 @@ public struct OliphauntConfiguration: Equatable, Sendable {
         self.database = database
         self.extensions = extensions
         self.admission = admission
+    }
+
+    package func validateForOpen() throws {
+        try admission?.validate()
+        try validateOliphauntStorage(storage)
+        try validateOliphauntStartupIdentity(username, label: "username")
+        try validateOliphauntStartupIdentity(database, label: "database")
+        try validateOliphauntStartupGUCs(startupGUCs)
+        _ = try validateOliphauntExtensionIds(extensions.map(\.sqlName))
     }
 }
 
@@ -499,12 +508,7 @@ public actor OliphauntDatabase {
         configuration: OliphauntConfiguration = .init(),
         engine: any OliphauntEngine
     ) async throws -> OliphauntDatabase {
-        try configuration.admission?.validate()
-        try validateOliphauntStorage(configuration.storage)
-        try validateOliphauntStartupIdentity(configuration.username, label: "username")
-        try validateOliphauntStartupIdentity(configuration.database, label: "database")
-        try validateOliphauntStartupGUCs(configuration.startupGUCs)
-        _ = try validateOliphauntExtensionIds(configuration.extensions.map(\.sqlName))
+        try configuration.validateForOpen()
         return OliphauntDatabase(session: try await engine.open(configuration: configuration), admission: configuration.admission)
     }
 
@@ -792,7 +796,7 @@ public actor OliphauntDatabase {
         settlement: TransactionCompletion? = nil
     ) async throws -> OliphauntCommandResult {
         // Only BEGIN is ordinary work; settlement must remain available when full.
-        let reserveBegin = admissionLimits != nil && sql == "BEGIN"
+        let reserveBegin = sql == "BEGIN"
         let preparedRequest = reserveBegin ? nil : try OliphauntProtocol.simpleQuery(sql)
         let expectedStatus: OliphauntReadyStatus = sql == "BEGIN" ? .transaction : .idle
         if let settlement {

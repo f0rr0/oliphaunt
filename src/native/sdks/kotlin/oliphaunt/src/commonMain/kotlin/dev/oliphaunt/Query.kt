@@ -560,7 +560,7 @@ public suspend fun OliphauntDatabase.execute(
     parameters: List<QueryParam> = emptyList(),
 ): CommandResult {
     rejectStructuredSql(sql)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> extendedQueryProtocol(sql, parameters, retain, reserveBeforeEncoding) }, null) { response ->
+    return runTypedOperation({ extendedQueryRequest(sql, parameters) }, null) { response ->
         parseCommandResponse(response, ExpectedProtocol.Extended).let { it to it.readyStatus }
     }
 }
@@ -570,14 +570,14 @@ public suspend fun OliphauntDatabase.query(
     parameters: List<QueryParam> = emptyList(),
 ): QueryResult {
     rejectStructuredSql(sql)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> extendedQueryProtocol(sql, parameters, retain, reserveBeforeEncoding) }, null) { response ->
+    return runTypedOperation({ extendedQueryRequest(sql, parameters) }, null) { response ->
         parseQueryResponse(response, ExpectedProtocol.Extended).let { it to it.readyStatus }
     }
 }
 
 public suspend fun OliphauntDatabase.exec(sql: String): ExecResult {
     rejectStructuredSql(sql)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> simpleQueryProtocol(sql, retain, reserveBeforeEncoding) }, null) { response ->
+    return runTypedOperation({ simpleQueryRequest(sql) }, null) { response ->
         parseExecResponse(response).let { it to it.readyStatus }
     }
 }
@@ -585,7 +585,7 @@ public suspend fun OliphauntDatabase.exec(sql: String): ExecResult {
 public suspend fun OliphauntDatabase.describe(
     sql: String,
     parameterTypes: List<PostgresOid> = emptyList(),
-): QueryDescription = runTypedOperation({ retain, reserveBeforeEncoding -> describeQueryProtocol(sql, parameterTypes, retain, reserveBeforeEncoding) }, null) { response ->
+): QueryDescription = runTypedOperation({ describeQueryRequest(sql, parameterTypes) }, null) { response ->
     parseDescribeResponse(response).let { it to it.readyStatus }
 }
 
@@ -594,7 +594,7 @@ public suspend fun OliphauntTransaction.execute(
     parameters: List<QueryParam> = emptyList(),
 ): CommandResult {
     rejectStructuredSql(sql, managedTransaction = true)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> extendedQueryProtocol(sql, parameters, retain, reserveBeforeEncoding) }) { response ->
+    return runTypedOperation({ extendedQueryRequest(sql, parameters) }) { response ->
         parseCommandResponse(response, ExpectedProtocol.Extended).let { it to it.readyStatus }
     }
 }
@@ -604,14 +604,14 @@ public suspend fun OliphauntTransaction.query(
     parameters: List<QueryParam> = emptyList(),
 ): QueryResult {
     rejectStructuredSql(sql, managedTransaction = true)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> extendedQueryProtocol(sql, parameters, retain, reserveBeforeEncoding) }) { response ->
+    return runTypedOperation({ extendedQueryRequest(sql, parameters) }) { response ->
         parseQueryResponse(response, ExpectedProtocol.Extended).let { it to it.readyStatus }
     }
 }
 
 public suspend fun OliphauntTransaction.exec(sql: String): ExecResult {
     rejectStructuredSql(sql, managedTransaction = true)
-    return runTypedOperation({ retain, reserveBeforeEncoding -> simpleQueryProtocol(sql, retain, reserveBeforeEncoding) }) { response ->
+    return runTypedOperation({ simpleQueryRequest(sql) }) { response ->
         parseExecResponse(response).let { it to it.readyStatus }
     }
 }
@@ -619,33 +619,35 @@ public suspend fun OliphauntTransaction.exec(sql: String): ExecResult {
 public suspend fun OliphauntTransaction.describe(
     sql: String,
     parameterTypes: List<PostgresOid> = emptyList(),
-): QueryDescription = runTypedOperation({ retain, reserveBeforeEncoding -> describeQueryProtocol(sql, parameterTypes, retain, reserveBeforeEncoding) }) { response ->
+): QueryDescription = runTypedOperation({ describeQueryRequest(sql, parameterTypes) }) { response ->
     parseDescribeResponse(response).let { it to it.readyStatus }
 }
 
-internal fun simpleQueryProtocol(
+internal class FrontendRequest(val allowance: Long, val encode: () -> ByteArray)
+
+internal fun simpleQueryProtocol(sql: String): ByteArray = simpleQueryRequest(sql).encode()
+
+internal fun simpleQueryRequest(
     sql: String,
-    retain: (Long) -> Unit = {},
-    reserveBeforeEncoding: Boolean = false,
-): ByteArray {
+): FrontendRequest {
     requireSqlWithoutNul(sql, "simple query")
-    if (reserveBeforeEncoding) retain(sqlRequestAllowance(sql, 6))
-    val sqlBytes = sql.encodeToByteArray()
-    val size = checkedFrontendPacketSize(6L + sqlBytes.size)
-    if (!reserveBeforeEncoding) retain(size.toLong())
-    val packet = FrontendPacket(size)
-    packet.message('Q', size - 1)
-    packet.bytes(sqlBytes)
-    packet.byte(0)
-    return packet.finish()
+    return FrontendRequest(sqlRequestAllowance(sql, 6)) {
+        val sqlBytes = sql.encodeToByteArray()
+        val size = checkedFrontendPacketSize(6L + sqlBytes.size)
+        val packet = FrontendPacket(size)
+        packet.message('Q', size - 1)
+        packet.bytes(sqlBytes)
+        packet.byte(0)
+        packet.finish()
+    }
 }
 
-internal fun extendedQueryProtocol(
+internal fun extendedQueryProtocol(sql: String, parameters: List<QueryParam>): ByteArray = extendedQueryRequest(sql, parameters).encode()
+
+private fun extendedQueryRequest(
     sql: String,
     parameters: List<QueryParam>,
-    retain: (Long) -> Unit = {},
-    reserveBeforeEncoding: Boolean = false,
-): ByteArray {
+): FrontendRequest {
     requireParameterCount(parameters.size, "extended query")
     requireSqlWithoutNul(sql, "extended query")
     parameters.forEachIndexed { index, parameter ->
@@ -657,53 +659,53 @@ internal fun extendedQueryProtocol(
         }
     }
     val payloadLength = parameters.sumOf { it.encodedBytes?.size?.toLong() ?: 0L }
-    if (reserveBeforeEncoding) retain(sqlRequestAllowance(sql, 46 + 10L * parameters.size + payloadLength))
-    val sqlBytes = sql.encodeToByteArray()
-    val parseLength = sqlBytes.size.toLong() + 8 + 4L * parameters.size
-    val bindLength = 14 + 6L * parameters.size + payloadLength
-    val size = checkedFrontendPacketSize(parseLength + bindLength + 24)
-    if (!reserveBeforeEncoding) retain(size.toLong())
-    val packet = FrontendPacket(size)
-    packet.parse(sqlBytes, parameters.size) { parameters[it].typeOid?.value ?: 0u }
-    packet.message('B', checkedFrontendPacketSize(bindLength))
-    packet.byte(0)
-    packet.byte(0)
-    packet.int16(parameters.size)
-    parameters.forEach { packet.int16(if (it.format == ValueFormat.Binary) 1 else 0) }
-    packet.int16(parameters.size)
-    parameters.forEach { parameter ->
-        val bytes = parameter.encodedBytes
-        packet.int32(bytes?.size ?: -1)
-        if (bytes != null) packet.bytes(bytes)
+    return FrontendRequest(sqlRequestAllowance(sql, 46 + 10L * parameters.size + payloadLength)) {
+        val sqlBytes = sql.encodeToByteArray()
+        val parseLength = sqlBytes.size.toLong() + 8 + 4L * parameters.size
+        val bindLength = 14 + 6L * parameters.size + payloadLength
+        val size = checkedFrontendPacketSize(parseLength + bindLength + 24)
+        val packet = FrontendPacket(size)
+        packet.parse(sqlBytes, parameters.size) { parameters[it].typeOid?.value ?: 0u }
+        packet.message('B', checkedFrontendPacketSize(bindLength))
+        packet.byte(0)
+        packet.byte(0)
+        packet.int16(parameters.size)
+        parameters.forEach { packet.int16(if (it.format == ValueFormat.Binary) 1 else 0) }
+        packet.int16(parameters.size)
+        parameters.forEach { parameter ->
+            val bytes = parameter.encodedBytes
+            packet.int32(bytes?.size ?: -1)
+            if (bytes != null) packet.bytes(bytes)
+        }
+        packet.int16(1)
+        packet.int16(0)
+        packet.describe('P')
+        packet.message('E', 9)
+        packet.byte(0)
+        packet.int32(0)
+        packet.message('S', 4)
+        packet.finish()
     }
-    packet.int16(1)
-    packet.int16(0)
-    packet.describe('P')
-    packet.message('E', 9)
-    packet.byte(0)
-    packet.int32(0)
-    packet.message('S', 4)
-    return packet.finish()
 }
 
-internal fun describeQueryProtocol(
+internal fun describeQueryProtocol(sql: String, parameterTypes: List<PostgresOid>): ByteArray = describeQueryRequest(sql, parameterTypes).encode()
+
+private fun describeQueryRequest(
     sql: String,
     parameterTypes: List<PostgresOid>,
-    retain: (Long) -> Unit = {},
-    reserveBeforeEncoding: Boolean = false,
-): ByteArray {
+): FrontendRequest {
     requireParameterCount(parameterTypes.size, "describe")
     requireSqlWithoutNul(sql, "describe")
-    if (reserveBeforeEncoding) retain(sqlRequestAllowance(sql, 21 + 4L * parameterTypes.size))
-    val sqlBytes = sql.encodeToByteArray()
-    val parseLength = sqlBytes.size.toLong() + 8 + 4L * parameterTypes.size
-    val size = checkedFrontendPacketSize(parseLength + 13)
-    if (!reserveBeforeEncoding) retain(size.toLong())
-    val packet = FrontendPacket(size)
-    packet.parse(sqlBytes, parameterTypes.size) { parameterTypes[it].value }
-    packet.describe('S')
-    packet.message('S', 4)
-    return packet.finish()
+    return FrontendRequest(sqlRequestAllowance(sql, 21 + 4L * parameterTypes.size)) {
+        val sqlBytes = sql.encodeToByteArray()
+        val parseLength = sqlBytes.size.toLong() + 8 + 4L * parameterTypes.size
+        val size = checkedFrontendPacketSize(parseLength + 13)
+        val packet = FrontendPacket(size)
+        packet.parse(sqlBytes, parameterTypes.size) { parameterTypes[it].value }
+        packet.describe('S')
+        packet.message('S', 4)
+        packet.finish()
+    }
 }
 
 private fun sqlRequestAllowance(sql: String, framingAndPayloadBytes: Long): Long {

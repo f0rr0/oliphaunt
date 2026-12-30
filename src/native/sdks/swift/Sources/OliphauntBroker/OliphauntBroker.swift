@@ -117,11 +117,7 @@
                 throw OliphauntBrokerXPC.invalid(
                     "broker storage must be applicationData(name:) or temporaryDirectory")
             }
-            try validateOliphauntStorage(configuration.storage)
-            try validateOliphauntStartupGUCs(configuration.startupGUCs)
-            try validateOliphauntStartupIdentity(configuration.username, label: "username")
-            try validateOliphauntStartupIdentity(configuration.database, label: "database")
-            _ = try validateOliphauntExtensionIds(configuration.extensions.map(\.sqlName))
+            try configuration.validateForOpen()
             let strings =
                 configuration.startupGUCs.flatMap { [$0.name, $0.value] }
                 + configuration.extensions.map(\.sqlName)

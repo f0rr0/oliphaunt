@@ -1404,6 +1404,9 @@ func ordinaryCapacityIsReusableAndDoesNotBlockClose(closeWhileFull: Bool, capaci
     await #expect(throws: OliphauntError.self) {
         _ = try await database.execProtocolRaw(Data([3]))
     }
+    await #expect(throws: OliphauntError.self) {
+        try await database.transaction { _ in Issue.record("saturated BEGIN must not invoke the callback") }
+    }
     let closing = closeWhileFull ? Task { try await database.close() } : nil
     if closeWhileFull { await database.waitUntilQueuedOperationCount(atLeast: capacity) }
     await session.releaseFirstRaw()
@@ -1517,7 +1520,9 @@ func rawStreamCallbackFailureRejectsAndReleasesTheSession() async throws {
 @Test
 func rawStreamCallbackRejectsSameHandleReentryButAllowsCancellation() async throws {
     let session = TestSession(response: commandResponse("OK"))
-    let database = try await OliphauntDatabase.open(engine: TestEngine(session: session))
+    let database = try await OliphauntDatabase.open(
+        configuration: .init(admission: .init(maxPendingOperations: 1, highWaterMarkBytes: 1)),
+        engine: TestEngine(session: session))
     let outcomes = (0..<6).map { _ in AsyncStringSignal() }
     let cancellation = AsyncStringSignal()
     let rejected = DispatchSemaphore(value: 0)
@@ -2692,6 +2697,20 @@ func retryableCloseFailureKeepsSwiftSessionUsable() async throws {
     #expect(await session.closeCount() == 2)
 }
 
+
+@Test
+func openRejectsInvalidAdmissionBeforeStartingEngine() async {
+    for invalid in [
+        OliphauntAdmissionLimits(maxPendingOperations: 0, highWaterMarkBytes: 1),
+        OliphauntAdmissionLimits(maxPendingOperations: 1, highWaterMarkBytes: 0),
+    ] {
+        let engine = TestEngine(session: TestSession(response: commandResponse("OK")))
+        await #expect(throws: OliphauntError.self) {
+            _ = try await OliphauntDatabase.open(configuration: .init(admission: invalid), engine: engine)
+        }
+        #expect(engine.openedConfiguration == nil)
+    }
+}
 
 @Test
 func configuredAdmissionDefersTypedEncodingAndRecoversAfterPreparationFailure() async throws {
