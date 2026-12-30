@@ -473,11 +473,7 @@ export function encodePhysicalArchive(
   policy?: ArchiveLimits,
 ): Uint8Array {
   const limits = normalizeArchiveLimits(policy);
-  checkArchiveLimit(
-    2 + snapshot.directories.length + snapshot.files.length,
-    limits.maxEntries,
-    'physical archive entry count',
-  );
+  checkArchiveLimit(2 + snapshot.directories.length + snapshot.files.length, limits, 'maxEntries');
   const chunks: Uint8Array[] = [];
   appendTarEntry(chunks, 'pgdata/', new Uint8Array(), '5', limits);
   for (const path of snapshot.directories) {
@@ -489,7 +485,7 @@ export function encodePhysicalArchive(
   appendTarEntry(chunks, ARCHIVE_MANIFEST_PATH, encoder.encode(ARCHIVE_MANIFEST), '0', limits);
   chunks.push(new Uint8Array(TAR_BLOCK_BYTES * 2));
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  checkArchiveLimit(total, limits.maxArchiveBytes, 'physical archive bytes');
+  checkArchiveLimit(total, limits, 'maxArchiveBytes');
   return concatenate(chunks);
 }
 
@@ -501,7 +497,7 @@ function appendTarEntry(
   limits: Required<ArchiveLimits>,
 ): void {
   sanitizeTarPath(path, limits);
-  checkArchiveLimit(contents.length, limits.maxEntryBytes, 'physical archive entry bytes');
+  checkArchiveLimit(contents.length, limits, 'maxEntryBytes');
   const split = splitUstarPath(path);
   if (split === undefined)
     throw new Error(`physical archive path cannot be represented by ustar: ${path}`);

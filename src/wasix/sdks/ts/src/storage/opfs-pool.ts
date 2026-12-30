@@ -154,7 +154,7 @@ export class DirectOpfsPool {
   #checkpointEntries = new Map<string, StoredEntry>();
   #journalBackings = new Set<string>();
   #failure: unknown;
-  readonly #retiredJournals = new Set<OpfsJournal>();
+  #spareAllocationBlocked = false;
   #initializationComplete: boolean;
   #nextDescriptor = 1;
   #namespaceDirty = false;
@@ -196,6 +196,7 @@ export class DirectOpfsPool {
     physicalIdentity: WasixPhysicalIdentity,
     maxConcurrentIO = DEFAULT_OPFS_MAX_CONCURRENT_IO,
     spareFileCount = DEFAULT_OPFS_SPARE_FILE_COUNT,
+    onSeedPrepared?: () => void,
   ): Promise<DirectOpfsPool> {
     const selectedIdentity = assertWasixPhysicalIdentity(physicalIdentity);
     const database = await openPooledDatabaseDirectory(name);
@@ -220,6 +221,7 @@ export class DirectOpfsPool {
       );
     }
     const state = stored.phase === 'ready' ? 'existing' : 'new';
+    if (state === 'new') onSeedPrepared?.();
     const pool = new DirectOpfsPool(
       name,
       database,
@@ -231,19 +233,14 @@ export class DirectOpfsPool {
     );
     try {
       await pool.#hydrate(stored);
-      await pool.#restoreSpares();
-      await pool.#maintainSpares();
+      const journalName = stored.journal ?? (await writeEmptyPoolJournal(database));
+      pool.#journal = await pool.#openJournal(journalName);
+      pool.#journalName = journalName;
       if (stored.journal === undefined) {
-        const created = await createPoolJournal(database);
-        stored = { ...stored, schema: STATE_SCHEMA, journal: created.name };
-        pool.#journal = created.journal;
-        await writePoolState(database, stored);
-      } else {
-        pool.#journal = new OpfsJournal(
-          await openOpfsAccess(await database.getFileHandle(stored.journal)),
-        );
+        await writePoolState(database, { ...stored, schema: STATE_SCHEMA, journal: journalName });
       }
-      pool.#journalName = stored.journal as string;
+      // Required file and journal handles take priority over the optional reserve.
+      await pool.#restoreSpares();
       pool.#journalEntries = new Map(stored.entries.map((entry) => [entry.path, entry]));
       pool.#checkpointEntries = pool.#journalEntries;
       pool.#journalBackings = new Set(
@@ -284,8 +281,12 @@ export class DirectOpfsPool {
       if (this.#journal?.changed || completesInitialization) {
         this.#flushAll();
         await this.#materializeStagedFiles();
-        const next = await createPoolJournal(this.#database);
-        this.#retiredJournals.add(next.journal);
+        // The flushed journal file remains authoritative until state publication.
+        // Release only its handle so rotation needs no extra synchronous slot.
+        this.#journal?.close();
+        this.#journal = undefined;
+        const next = await writeEmptyPoolJournal(this.#database);
+        this.#journal = await this.#openJournal(next);
         const state = {
           ...serializePoolState(
             this.#name,
@@ -293,22 +294,14 @@ export class DirectOpfsPool {
             this.#entries,
             this.#initializationComplete || completesInitialization ? 'ready' : 'initializing',
           ),
-          journal: next.name,
+          journal: next,
         };
         await writePoolState(this.#database, state);
-        const previous = this.#journal;
         const previousName = this.#journalName;
-        this.#journal = next.journal;
-        this.#journalName = next.name;
-        this.#retiredJournals.delete(next.journal);
+        this.#journalName = next;
         this.#journalEntries = new Map(state.entries.map((entry) => [entry.path, entry]));
         this.#checkpointEntries = this.#journalEntries;
         this.#initializationComplete ||= completesInitialization;
-        if (previous !== undefined) {
-          this.#retiredJournals.add(previous);
-          previous.close();
-          this.#retiredJournals.delete(previous);
-        }
         await this.#database.removeEntry(previousName).catch(() => undefined);
       }
       this.#publishReclaims();
@@ -811,38 +804,66 @@ export class DirectOpfsPool {
       }
       if (!referenced.has(name)) unused.push(name);
     }
-    const keep = unused.sort().slice(0, this.#spareFileCount);
-    await this.#parallelMap(keep, async (backing) => {
-      const file = await this.#data.getFileHandle(backing);
-      const access = await openOpfsAccess(file);
-      const record: FileRecord = { backing, access, references: 0, dirty: false };
-      this.#records.add(record);
-      this.#spares.push(record);
-    });
+    unused.sort();
     await this.#parallelMap(unused.slice(this.#spareFileCount), (backing) =>
       this.#data.removeEntry(backing),
     );
+    await this.#maintainSpares(unused);
   }
 
-  async #maintainSpares(): Promise<void> {
+  async #openJournal(name: string): Promise<OpfsJournal> {
+    const file = await this.#database.getFileHandle(name);
+    let access: OpfsSyncAccess;
+    for (;;) {
+      try {
+        access = await openOpfsAccess(file);
+        break;
+      } catch (error) {
+        if (!isOpfsHandleLimit(error) || this.#spares.length === 0) throw error;
+        // Capacity may shrink while open. Give up an idle handle and leave
+        // its unreferenced backing for the next open to reuse.
+        this.#closeSpare();
+        this.#spareAllocationBlocked = true;
+      }
+    }
+    return new OpfsJournal(access);
+  }
+
+  #closeSpare(): string | undefined {
+    const record = this.#spares[this.#spares.length - 1] as FileRecord;
+    requireAccess(record).close();
+    record.access = undefined;
+    this.#spares.pop();
+    this.#records.delete(record);
+    return record.backing;
+  }
+
+  async #maintainSpares(unused: readonly string[] = []): Promise<void> {
     const removed: string[] = [];
     while (this.#spares.length > this.#spareFileCount) {
-      const record = this.#spares[this.#spares.length - 1] as FileRecord;
-      requireAccess(record).close();
-      record.access = undefined;
-      this.#spares.pop();
-      this.#records.delete(record);
-      if (record.backing !== undefined) removed.push(record.backing);
+      const backing = this.#closeSpare();
+      if (backing !== undefined) removed.push(backing);
     }
     await this.#parallelMap(removed, (backing) => this.#data.removeEntry(backing));
     const missing = this.#spareFileCount - this.#spares.length;
-    if (missing <= 0) return;
-    await this.#parallelMap(Array.from({ length: missing }), async () => {
-      const { backing, access } = await this.#createBacking();
-      const record = { backing, access, references: 0, dirty: false } satisfies FileRecord;
-      this.#records.add(record);
-      this.#spares.push(record);
-    });
+    if (missing <= 0 || this.#spareAllocationBlocked) return;
+    try {
+      const slots = Array.from({ length: missing }, (_, index) => unused[index]);
+      await this.#parallelMap(slots, async (backing) => {
+        const allocation =
+          backing === undefined
+            ? await this.#createBacking()
+            : { backing, access: await openOpfsAccess(await this.#data.getFileHandle(backing)) };
+        const record = { ...allocation, references: 0, dirty: false };
+        this.#records.add(record);
+        this.#spares.push(record);
+      });
+    } catch (error) {
+      if (!isOpfsHandleLimit(error)) throw error;
+      // Keep successful allocations and reuse reclaimed files. Avoid retrying
+      // a full reserve at every operation until the next open.
+      this.#spareAllocationBlocked = true;
+    }
   }
 
   async #materializeStagedFiles(): Promise<void> {
@@ -987,15 +1008,10 @@ export class DirectOpfsPool {
       }
       record.access = undefined;
     }
-    for (const journal of [
-      ...this.#retiredJournals,
-      ...(this.#journal === undefined ? [] : [this.#journal]),
-    ]) {
-      try {
-        journal.close();
-      } catch (error) {
-        failure = failure === undefined ? error : new AggregateError([failure, error]);
-      }
+    try {
+      this.#journal?.close();
+    } catch (error) {
+      failure = failure === undefined ? error : new AggregateError([failure, error]);
     }
     if (failure !== undefined) throw failure;
   }
@@ -1341,14 +1357,6 @@ async function prunePoolJournals(
   }
 }
 
-async function createPoolJournal(
-  database: FileSystemDirectoryHandle,
-): Promise<{ name: string; journal: OpfsJournal }> {
-  const name = await writeEmptyPoolJournal(database);
-  const journal = new OpfsJournal(await openOpfsAccess(await database.getFileHandle(name)));
-  return { name, journal };
-}
-
 async function writeEmptyPoolJournal(database: FileSystemDirectoryHandle): Promise<string> {
   const name = `j-${crypto.randomUUID()}`;
   await writeAtomicDataFile(database, name, emptyOpfsJournal());
@@ -1387,11 +1395,14 @@ async function recoverPoolJournal(
     );
     const images = new Map<string, { bytes: Uint8Array; size: number }>();
     const backingReferences = new Map<string, number>();
+    const removedBackings = new Set<string>();
     const reference = (entry: StoredEntry | undefined, change: number): void => {
       if (entry?.type !== 'file') return;
       const count = (backingReferences.get(entry.backing) ?? 0) + change;
-      if (count === 0) backingReferences.delete(entry.backing);
-      else backingReferences.set(entry.backing, count);
+      if (count === 0) {
+        backingReferences.delete(entry.backing);
+        removedBackings.add(entry.backing);
+      } else backingReferences.set(entry.backing, count);
     };
     for (const entry of entries.values()) reference(entry, 1);
     for await (const frame of frames) {
@@ -1421,6 +1432,12 @@ async function recoverPoolJournal(
         reference(entry, 1);
         entries.set(entry.path, entry);
       }
+      // A rename can reattach the same backing within this frame. Once all
+      // names are resolved, discard deleted overflow images before allocating more.
+      for (const backing of removedBackings) {
+        if (!backingReferences.has(backing)) images.delete(backing);
+      }
+      removedBackings.clear();
       let offset = 0;
       for (const image of metadata.images) {
         if (
@@ -1707,6 +1724,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
   const keys = Object.keys(value).sort();
   return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
+}
+export function isOpfsHandleLimit(error: unknown): boolean {
+  const name = errorName(error);
+  return name === 'NoModificationAllowedError' || name === 'QuotaExceededError';
 }
 function errorName(error: unknown): string {
   return typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';

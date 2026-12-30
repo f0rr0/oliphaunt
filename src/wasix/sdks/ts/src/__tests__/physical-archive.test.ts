@@ -23,10 +23,10 @@ describe('WASIX physical archives', () => {
   it('round-trips an archive above the old entry ceiling with an explicit policy', () => {
     const snapshot = completeSnapshot();
     snapshot.directories.push(...Array.from({ length: 65_536 }, (_, index) => `dir${index}`));
-    expect(() => encodePhysicalArchive(snapshot)).toThrow('entry count');
+    expect(() => encodePhysicalArchive(snapshot)).toThrow('maxEntries');
     const policy = { maxEntries: 70_000 };
     const archive = encodePhysicalArchive(snapshot, policy);
-    expect(() => decodePhysicalArchive(archive)).toThrow('physical archive is malformed');
+    expect(() => decodePhysicalArchive(archive)).toThrow('maxEntries');
     const restored = new Set(decodePhysicalArchive(archive, policy).directories);
     expect(restored.size).toBe(snapshot.directories.length);
     expect(snapshot.directories.every((path) => restored.has(path))).toBe(true);
@@ -43,8 +43,9 @@ describe('WASIX physical archives', () => {
       { maxPathDepth: 1 },
     ];
     for (const policy of limits) {
-      expect(() => encodePhysicalArchive(snapshot, policy)).toThrow();
-      expect(() => decodePhysicalArchive(bytes, policy)).toThrow();
+      const [field] = Object.keys(policy);
+      expect(() => encodePhysicalArchive(snapshot, policy)).toThrow(field!);
+      expect(() => decodePhysicalArchive(bytes, policy)).toThrow(field!);
     }
     const policy = {
       maxEntries: 16,

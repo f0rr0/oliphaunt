@@ -13,6 +13,7 @@ import {
   applyPooledOpfsDelta,
   DirectOpfsPool,
   inspectPooledOpfsDatabase,
+  isOpfsHandleLimit,
   openPooledDatabaseDirectory,
   openPooledOpfsRoot,
   preparePooledOpfsDatabase,
@@ -35,6 +36,7 @@ export async function acquireOpfsStorage(
   let lockHandedToFallback = false;
   try {
     lock = await acquireExclusiveWebLock(`@oliphaunt/wasix-ts:opfs:${name}`, label);
+    let seedPrepared = false;
     if (typeof document === 'undefined') {
       try {
         const pool = await DirectOpfsPool.open(
@@ -43,17 +45,15 @@ export async function acquireOpfsStorage(
           physicalIdentity,
           maxConcurrentIO,
           spareFileCount,
+          () => {
+            seedPrepared = true;
+          },
         );
         return new DirectOpfsLease(name, lock, pool);
       } catch (error) {
         // Selection is only an acquisition decision. Never switch providers
         // after PostgreSQL has begun executing against a mounted filesystem.
-        if (
-          !['NotSupportedError', 'NoModificationAllowedError', 'QuotaExceededError'].includes(
-            errorName(error),
-          )
-        )
-          throw error;
+        if (errorName(error) !== 'NotSupportedError' && !isOpfsHandleLimit(error)) throw error;
       }
     }
     const database = await openPooledDatabaseDirectory(name);
@@ -65,13 +65,17 @@ export async function acquireOpfsStorage(
       async openStore() {
         return {
           async read() {
-            const opened = await preparePooledOpfsDatabase(
-              database,
-              name,
-              loadClusterSeed,
-              physicalIdentity,
-              maxConcurrentIO,
-            );
+            // Reuse only a seed fully written under this acquisition's lock.
+            // Older interrupted generations still require a fresh seed.
+            const opened = await (seedPrepared
+              ? inspectPooledOpfsDatabase(database, name, physicalIdentity, maxConcurrentIO)
+              : preparePooledOpfsDatabase(
+                  database,
+                  name,
+                  loadClusterSeed,
+                  physicalIdentity,
+                  maxConcurrentIO,
+                ));
             initializationState = opened.state;
             return opened.snapshot;
           },

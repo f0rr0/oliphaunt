@@ -71,6 +71,7 @@ export type FakeIo = {
   failNextDataCommit?: boolean;
   lockReleaseFailure?: Error;
   syncAccessErrorName?: string;
+  syncHandles?: { limit: number; open: number };
   writes?: string[];
   readBacking?: () => Promise<void>;
 };
@@ -226,9 +227,16 @@ class FakeFile {
       throw new DOMException('injected synchronous access failure', this.#io.syncAccessErrorName);
     }
     if (this.#open) throw new DOMException('already open', 'NoModificationAllowedError');
+    const handles = this.#io.syncHandles;
+    if (handles !== undefined) {
+      if (handles.open >= handles.limit)
+        throw new DOMException('synchronous handle limit', 'NoModificationAllowedError');
+      handles.open++;
+    }
     this.#open = true;
     return {
       close: () => {
+        if (handles !== undefined && this.#open) handles.open--;
         this.#open = false;
         if (this.#io.failNextAccessClose === true) {
           this.#io.failNextAccessClose = false;

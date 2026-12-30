@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { resolve } from 'node:path';
 import { rejects } from 'node:assert/strict';
 import { runWasixPgDumpProcess, WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES } from '../core/database.js';
 import { runWasixToolProcess } from '../internal.node.js';
@@ -174,9 +175,17 @@ describe('WASIX worker RPC', () => {
       size: 1,
       source: 'file:///tools/psql.wasm',
     };
-    const running = runWasixToolProcess(database, { runtimeVersion: '0.1.1', tool, args: [] });
+    const running = runWasixToolProcess(database, {
+      runtimeVersion: '0.1.1',
+      tool,
+      args: [],
+      outputFile: 'out.sql',
+    });
     const request = await postedRequest(port, 1);
-    expect(request).toMatchObject({ method: 'runTool', options: { tool } });
+    expect(request).toMatchObject({
+      method: 'runTool',
+      options: { tool, outputFile: resolve('out.sql') },
+    });
     port.respond({
       id: request.id,
       ok: true,

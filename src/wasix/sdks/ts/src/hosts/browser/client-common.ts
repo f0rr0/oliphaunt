@@ -1,6 +1,9 @@
-import { physicalArchiveOptions } from '../../resources/archive-limits.js';
+import {
+  PHYSICAL_ARCHIVE_LIMITS,
+  physicalArchiveOptions,
+  snapshotRestoreInput,
+} from '../../resources/archive-limits.js';
 import { decodePhysicalArchive } from '../../storage/physical-archive.js';
-import { toUint8Array } from '../../protocol/query.js';
 import type { SerializedOpenOptions } from '../../workers/rpc.js';
 import { restoreWasixStorage, WASIX_PHYSICAL_IDENTITY } from '../../storage/storage-provider.js';
 import type { BinaryInput, OpenConfig } from '../../core/types.js';
@@ -13,11 +16,11 @@ export async function restoreWasix(
   validate?: (options: SerializedOpenOptions) => void,
   restoreOptions?: import('../../core/types.js').RestoreOptions,
 ): Promise<void> {
-  const limits = physicalArchiveOptions(restoreOptions);
+  const limits = physicalArchiveOptions(restoreOptions) ?? PHYSICAL_ARCHIVE_LIMITS;
   if (storage === undefined) throw new TypeError('WASIX restore requires persistent storage');
   const openOptions = serializeOpenConfig({ storage });
   validate?.(openOptions);
-  await restoreWasixSerialized(openOptions.storage, toUint8Array(bytes).slice(), limits);
+  await restoreWasixSerialized(openOptions.storage, snapshotRestoreInput(bytes, limits), limits);
 }
 
 /** @internal Restore already-owned archive bytes inside the selected realm. */

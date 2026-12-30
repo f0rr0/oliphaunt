@@ -1,5 +1,9 @@
 import { StartupBudget } from '../core/startup-budget.js';
-import { physicalArchiveOptions } from '../resources/archive-limits.js';
+import {
+  PHYSICAL_ARCHIVE_LIMITS,
+  physicalArchiveOptions,
+  snapshotRestoreInput,
+} from '../resources/archive-limits.js';
 import {
   WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES,
   WasixDatabaseImpl,
@@ -13,7 +17,6 @@ import {
   type WasixProtocolStreamOutcome,
 } from '../core/database.js';
 import { serializeOpenConfig } from '../core/open-config.js';
-import { toUint8Array } from '../protocol/query.js';
 import type {
   SerializedAssetSource,
   SerializedOpenOptions,
@@ -84,7 +87,11 @@ export async function restoreWasixWithWorker(
   const openOptions = serializeOpenConfig({ storage });
   validate?.(openOptions);
   const limits = physicalArchiveOptions(options);
-  const input = toUint8Array(bytes).slice();
+  // Native directory restores only opt into the JS TAR policy when explicitly requested.
+  const input = snapshotRestoreInput(
+    bytes,
+    limits ?? (openOptions.storage.kind === 'directory' ? undefined : PHYSICAL_ARCHIVE_LIMITS),
+  );
   const rpc = new WorkerRpc(createWorker(openOptions));
   try {
     await rpc.request(

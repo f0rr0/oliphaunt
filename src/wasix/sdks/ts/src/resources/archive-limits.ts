@@ -1,3 +1,6 @@
+import { snapshotProtocolInput } from '@oliphaunt/ts-query/internal/operation-budget';
+import { WasixStorageError } from '../core/errors.js';
+import type { BinaryInput } from '../core/types.js';
 import { optionRecord, positiveInteger } from '@oliphaunt/ts-query/internal/resource-options';
 
 /** Acceptance limits, not eager allocations or a bound on total process memory. */
@@ -43,9 +46,27 @@ export function normalizeArchiveLimits(
   ) as Required<ArchiveLimits>;
 }
 
-export function checkArchiveLimit(value: number, maximum: number, label: string): void {
-  if (!Number.isSafeInteger(value) || value > maximum)
-    throw new Error(`${label} exceeds the ${maximum} limit`);
+export function checkArchiveLimit(
+  value: number,
+  limits: Required<ArchiveLimits>,
+  field: keyof ArchiveLimits,
+): void {
+  if (!Number.isSafeInteger(value) || value > limits[field]) {
+    throw new WasixStorageError(
+      `Archive exceeds ${field} (observed ${value}, maximum ${limits[field]})`,
+      { code: 'archive-limit', commitState: 'unchanged' },
+    );
+  }
+}
+
+/** Check the complete input before copying or transferring it to a restore worker. */
+export function snapshotRestoreInput(
+  input: BinaryInput,
+  limits: Required<ArchiveLimits> | undefined,
+): Uint8Array {
+  return snapshotProtocolInput(input, (length) => {
+    if (limits !== undefined) checkArchiveLimit(length, limits, 'maxArchiveBytes');
+  });
 }
 
 /** Snapshot call options before any archive or storage work. Empty options preserve host defaults. */

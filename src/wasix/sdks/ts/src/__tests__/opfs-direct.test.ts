@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'bun:test';
 import type { Directory } from '../host/index.mjs';
+import { OpfsJournal } from '../storage/opfs-journal.js';
 import { DirectOpfsPool, inspectPooledOpfsDatabase } from '../storage/opfs-pool.js';
 import { acquireOpfsStorage, restoreOpfsStorage } from '../storage/opfs-provider.js';
 import { restoreGlobals, stubGlobal } from './test-globals.js';
 import {
   installOpfs,
+  seedPool,
   clusterSeed,
   compatible,
   databaseDirectory,
@@ -279,6 +281,49 @@ it('recovers repeated overflow writes and truncation before dependent mutations'
   reopened.close();
 });
 
+it('rejects a later frame that depends on an already deleted overflow image', async () => {
+  const root = worker();
+  const pool = await DirectOpfsPool.open('deleted-image', clusterSeed(), compatible(), 2, 0);
+  await pool.sync('full');
+  pool.close();
+
+  const database = await databaseDirectory(root, 'deleted-image');
+  const state = JSON.parse(await database.file('state.json').text()) as { journal: string };
+  const journal = new OpfsJournal(await database.file(state.journal).createSyncAccessHandle());
+  const file = { path: 'base/temp', type: 'file', backing: `f-${crypto.randomUUID()}` };
+  const image = { backing: file.backing, size: 1, ranges: [] };
+  journal.append({ upsert: [file], deleted: [], images: [{ ...image, truncateTo: 0 }] }, []);
+  journal.append({ upsert: [], deleted: [file.path], images: [] }, []);
+  // A new lifetime must provide initial contents, even at the same path.
+  journal.append({ upsert: [file], deleted: [], images: [image] }, []);
+  journal.close();
+  await expect(
+    DirectOpfsPool.open('deleted-image', clusterSeed(), compatible()),
+  ).rejects.toMatchObject({
+    code: 'corrupt',
+  });
+});
+
+it('retains a renamed overflow image when a frame replaces another staged file', async () => {
+  worker();
+  const pool = await DirectOpfsPool.open('overflow-rename', clusterSeed(), compatible(), 2, 0);
+  await pool.sync('full');
+  const source = open(pool, 'base/source', FLAG_WRITE | FLAG_CREATE);
+  write(pool, source, Uint8Array.of(1, 2));
+  const target = open(pool, 'base/target', FLAG_WRITE | FLAG_CREATE);
+  write(pool, target, Uint8Array.of(3, 4));
+  requestOk(pool, OP.flush, '', new Uint8Array(), source);
+  requestOk(pool, OP.rename, 'base/source', encoder.encode('base/target'));
+  write(pool, source, Uint8Array.of(5), 1);
+  requestOk(pool, OP.flush, '', new Uint8Array(), source);
+  pool.close();
+
+  const reopened = await DirectOpfsPool.open('overflow-rename', clusterSeed(), compatible(), 2, 0);
+  expect(reopened.request(OP.metadata, 'base/source', new Uint8Array(), 0, 0, 0)[0]).toBe(1);
+  expect(read(reopened, open(reopened, 'base/target', FLAG_READ), 2)).toEqual(Uint8Array.of(1, 5));
+  reopened.close();
+});
+
 it('recovers only the logical extent of a regrown journal image and zeros its gap', async () => {
   worker();
   const pool = await DirectOpfsPool.open('regrow', clusterSeed(), compatible(), 2, 0);
@@ -474,12 +519,58 @@ it('retains journal recovery after checkpoint publication fails', async () => {
   reopened.close();
 });
 
-it('selects fallback when synchronous handles are unavailable', async () => {
-  installOpfs({ syncAccessErrorName: 'NotSupportedError' });
-  stubGlobal('document', undefined);
-  const fallback = await acquireOpfsStorage('unsupported', clusterSeed(), compatible());
+it.each([
+  false,
+  true,
+])('seeds once when a worker falls back (stale generation: %s)', async (stale) => {
+  const writes: string[] = [];
+  const root = worker({ writes, syncAccessErrorName: 'NotSupportedError' });
+  if (stale) await seedPool(root, 'unsupported', true);
+  writes.length = 0;
+  const seed = await clusterSeed()();
+  const load = vi.fn(async () => ({
+    ...seed,
+    files: { ...seed.files, 'global/pg_control': Uint8Array.of(9) },
+  }));
+  const fallback = await acquireOpfsStorage('unsupported', load, compatible());
   expect(fallback.createPgdataDirectory).toBeUndefined();
-  expect(fallback.mount).toBeDefined();
+  expect(fallback.state).toBe('new');
+  expect(fallback.mount?.files['global/pg_control']).toEqual(Uint8Array.of(9));
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(writes.filter((path) => path.endsWith('/state.json'))).toHaveLength(1);
+  await fallback.close(undefined, 'failed');
+});
+
+it.each([
+  3, 4, 5,
+])('keeps journal rotation within a limit of %s synchronous handles', async (limit) => {
+  // Two live files and one journal are required. Only the two spares are optional.
+  const syncHandles = { limit, open: 0 };
+  worker({ syncHandles });
+  const pool = await DirectOpfsPool.open('limited', clusterSeed(), compatible(), 2, 2);
+  expect(syncHandles.open).toBe(limit);
+  await pool.sync('full');
+  syncHandles.limit = 3;
+  requestOk(pool, OP.createDirectory, 'base/persisted');
+  await pool.sync('operation');
+  expect(syncHandles.open).toBe(3);
+  pool.close();
+  expect(syncHandles.open).toBe(0);
+
+  // Existing spare files must also yield to a lower limit on reopen.
+  const reopened = await DirectOpfsPool.open('limited', clusterSeed(), compatible(), 2, 2);
+  expect(syncHandles.open).toBe(3);
+  requestOk(reopened, OP.metadata, 'base/persisted');
+  reopened.close();
+  expect(syncHandles.open).toBe(0);
+});
+
+it('falls back and releases all handles when even the journal cannot fit', async () => {
+  const syncHandles = { limit: 2, open: 0 };
+  worker({ syncHandles });
+  const fallback = await acquireOpfsStorage('too-small', clusterSeed(), compatible());
+  expect(fallback.mount?.files['global/pg_control']).toEqual(Uint8Array.of(1, 2, 3));
+  expect(syncHandles.open).toBe(0);
   await fallback.close(undefined, 'failed');
 });
 

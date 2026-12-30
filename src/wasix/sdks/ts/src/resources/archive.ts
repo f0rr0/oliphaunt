@@ -1,5 +1,6 @@
 import {
   PACKAGE_ARCHIVE_LIMITS,
+  checkArchiveLimit,
   normalizeArchiveLimits,
   type ArchiveLimits,
 } from './archive-limits.js';
@@ -33,9 +34,7 @@ export function extractTar(
   policy: ArchiveLimits = PACKAGE_ARCHIVE_LIMITS,
 ): ExtractedArchive {
   const limits = normalizeArchiveLimits(policy, PACKAGE_ARCHIVE_LIMITS);
-  if (archive.length > limits.maxArchiveBytes) {
-    throw new Error(`tar archive exceeds the ${limits.maxArchiveBytes}-byte extraction limit`);
-  }
+  checkArchiveLimit(archive.length, limits, 'maxArchiveBytes');
   const files = new Map<string, Uint8Array>();
   const directories = new Set<string>();
   const explicitPaths = new Set<string>();
@@ -64,13 +63,10 @@ export function extractTar(
 
     validateTarHeaderFormat(header);
     entries += 1;
-    if (entries > limits.maxEntries)
-      throw new Error(`tar archive exceeds the ${limits.maxEntries}-entry limit`);
+    checkArchiveLimit(entries, limits, 'maxEntries');
     const type = String.fromCharCode(header[156] ?? 0).replace('\0', '') || '0';
     const size = parseOctal(header.subarray(124, 136), 'tar entry size');
-    if (size > limits.maxEntryBytes) {
-      throw new Error(`tar entry exceeds the ${limits.maxEntryBytes}-byte size limit`);
-    }
+    checkArchiveLimit(size, limits, 'maxEntryBytes');
     const payloadEnd = offset + size;
     if (payloadEnd > archive.length) {
       throw new Error('tar archive ended in the middle of an entry payload');
@@ -331,9 +327,8 @@ export function sanitizeTarPath(path: string, limits: Required<ArchiveLimits>): 
     throw new Error('tar entry path contains a NUL byte');
   }
   const segments = normalized.split('/').filter((segment) => segment.length > 0);
-  if (textByteLength(normalized) > limits.maxPathBytes || segments.length > limits.maxPathDepth) {
-    throw new Error(`tar entry path exceeds portability limits: ${path}`);
-  }
+  checkArchiveLimit(textByteLength(normalized), limits, 'maxPathBytes');
+  checkArchiveLimit(segments.length, limits, 'maxPathDepth');
   if (segments.some((segment) => segment === '.' || segment === '..')) {
     throw new Error(`tar entry path escapes the install root: ${path}`);
   }

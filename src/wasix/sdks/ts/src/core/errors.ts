@@ -1,4 +1,5 @@
 export type WasixStorageErrorCode =
+  | 'archive-limit'
   | 'busy'
   | 'corrupt'
   | 'incomplete'
