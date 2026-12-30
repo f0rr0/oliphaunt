@@ -196,9 +196,16 @@ impl Connection {
 }
 
 impl EngineCancel for Connection {
-    fn cancel(&self) -> Result<()> {
+    fn capture_request(&self) -> Result<Option<u64>> {
         let request = self.state.lock().unwrap_or_else(|e| e.into_inner()).active;
-        self.cancel_request(request, Reason::Cancelled)
+        Ok((request != 0).then_some(request))
+    }
+
+    fn cancel(&self, request: Option<u64>) -> Result<()> {
+        match request {
+            Some(request) => self.cancel_request(request, Reason::Cancelled),
+            None => Ok(()),
+        }
     }
 }
 

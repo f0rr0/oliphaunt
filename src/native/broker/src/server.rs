@@ -599,7 +599,7 @@ impl Write for BackupWriter<'_> {
 }
 
 fn management_client(mut socket: Socket, shared: &Shared) -> io::Result<()> {
-    match ipc::read_request(&mut socket).map_err(other)? {
+    match ipc::read_handshake(&mut socket, shared.password.len()).map_err(other)? {
         RequestFrame::Cancel {
             token,
             epoch,
@@ -747,10 +747,7 @@ fn sql_client(mut socket: Socket, shared: &Shared) -> io::Result<()> {
         }
     }
     socket.write_all(&backend_frame(b'R', &3_i32.to_be_bytes()))?;
-    let password = read_frontend(&mut socket)?;
-    if password.first() != Some(&b'p')
-        || password.get(5..) != Some(format!("{}\0", shared.password).as_bytes())
-    {
+    if !password_matches(&mut socket, &shared.password)? {
         socket.write_all(&wire::error_response(
             "FATAL",
             "28P01",
@@ -1102,6 +1099,20 @@ fn read_startup(socket: &mut Socket) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
+// Before login only a cleartext PasswordMessage is valid. Size the read from
+// our credential, without allocating an authenticated SQL frame for a login.
+fn password_matches(reader: &mut impl Read, expected: &str) -> io::Result<bool> {
+    let mut header = [0; 5];
+    reader.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    if header[0] != b'p' || length != expected.len() + 5 || length >= wire::MAX_FRONTEND_MESSAGE {
+        return Ok(false);
+    }
+    let mut body = vec![0; expected.len() + 1];
+    reader.read_exact(&mut body)?;
+    Ok(body.strip_suffix(&[0]) == Some(expected.as_bytes()))
+}
+
 fn read_frontend(socket: &mut Socket) -> io::Result<Vec<u8>> {
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
@@ -1132,6 +1143,15 @@ mod tests {
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         (Socket::tcp(stream), peer)
+    }
+
+    #[test]
+    fn login_reads_only_the_expected_password_and_terminator() {
+        let frame = backend_frame(b'p', b"token\0");
+        assert!(password_matches(&mut frame.as_slice(), "token").unwrap());
+        assert!(!password_matches(&mut frame.as_slice(), "other").unwrap());
+        assert!(!password_matches(&mut &frame[..5], "longer-token").unwrap());
+        assert!(!password_matches(&mut &frame[..5], "tiny").unwrap());
     }
 
     #[test]

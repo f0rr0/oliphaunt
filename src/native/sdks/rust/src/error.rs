@@ -307,8 +307,8 @@ pub struct Error {
 
 #[derive(Debug, Clone)]
 enum ErrorInner {
-    #[cfg(feature = "mobile-bindings")]
-    Broker(oliphaunt_broker::mobile::Completion),
+    #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
+    Broker(oliphaunt_broker::exchange::Completion),
     EngineStopped,
     Engine(String),
     Postgres(Box<PostgresError>),
@@ -328,7 +328,7 @@ impl Error {
     /// Return the stable recovery category for this failure.
     pub const fn kind(&self) -> ErrorKind {
         match &self.inner {
-            #[cfg(feature = "mobile-bindings")]
+            #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
             ErrorInner::Broker(_) => ErrorKind::Other,
             ErrorInner::EngineStopped => ErrorKind::Lifecycle,
             ErrorInner::Postgres(_) => ErrorKind::Postgres,
@@ -357,19 +357,30 @@ impl Error {
         }
     }
 
-    #[cfg(feature = "mobile-bindings")]
-    pub(crate) fn broker(completion: oliphaunt_broker::mobile::Completion) -> Self {
+    #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
+    pub(crate) fn broker(completion: oliphaunt_broker::exchange::Completion) -> Self {
         Self {
             inner: ErrorInner::Broker(completion),
         }
     }
 
     pub(crate) fn requires_reopen(&self) -> bool {
-        #[cfg(feature = "mobile-bindings")]
-        if let Some(completion) = self.broker_failure() {
+        #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
+        if let ErrorInner::Broker(completion) = &self.inner {
             return completion.requires_reopen;
         }
         true
+    }
+
+    // Structured calls need the transaction status after execution, even if
+    // the raw transport itself recovered. Only a rejection preserves it.
+    pub(crate) fn rejected_before_execution(&self) -> bool {
+        #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
+        if let ErrorInner::Broker(completion) = &self.inner {
+            return !completion.requires_reopen
+                && completion.execution == oliphaunt_broker::exchange::Execution::NotStarted;
+        }
+        false
     }
 
     /// Return both failures when a transaction callback and rollback failed.
@@ -446,7 +457,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.inner {
-            #[cfg(feature = "mobile-bindings")]
+            #[cfg(any(feature = "desktop", feature = "mobile-bindings"))]
             ErrorInner::Broker(completion) => f.write_str(&completion.detail),
             ErrorInner::EngineStopped => f.write_str("native database session has stopped"),
             ErrorInner::Engine(message) => f.write_str(message),

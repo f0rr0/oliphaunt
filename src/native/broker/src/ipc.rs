@@ -4,6 +4,7 @@ use liboliphaunt_native_bindings::{Error, Result};
 
 const MAGIC: &[u8; 4] = b"PGOB";
 const HEADER_LEN: usize = 13;
+const CANCEL_ID_LEN: usize = size_of::<crate::exchange::Epoch>() + size_of::<u64>();
 const MAX_FRAME_LEN: u64 = 128 * 1024 * 1024;
 const BACKUP_CHUNK_LEN: usize = 64 * 1024;
 
@@ -37,7 +38,7 @@ pub fn write_request(writer: &mut impl Write, frame: RequestFrame) -> Result<()>
             epoch,
             request,
         } => {
-            let mut payload = Vec::with_capacity(24 + token.len());
+            let mut payload = Vec::with_capacity(CANCEL_ID_LEN + token.len());
             payload.extend_from_slice(&epoch);
             payload.extend_from_slice(&request.to_be_bytes());
             payload.extend_from_slice(token.as_bytes());
@@ -47,7 +48,16 @@ pub fn write_request(writer: &mut impl Write, frame: RequestFrame) -> Result<()>
 }
 
 pub fn read_request(reader: &mut impl Read) -> Result<RequestFrame> {
-    let (kind, payload) = read_frame(reader)?;
+    decode_request(read_frame(reader)?)
+}
+
+/// The largest valid first request is a cancellation with a token and exchange identity.
+pub fn read_handshake(reader: &mut impl Read, token_len: usize) -> Result<RequestFrame> {
+    let limit = token_len.saturating_add(CANCEL_ID_LEN) as u64;
+    decode_request(read_frame_bounded(reader, limit)?)
+}
+
+fn decode_request((kind, payload): (u8, Vec<u8>)) -> Result<RequestFrame> {
     match kind {
         6 => String::from_utf8(payload)
             .map(RequestFrame::Authenticate)
@@ -55,10 +65,10 @@ pub fn read_request(reader: &mut impl Read) -> Result<RequestFrame> {
         3 => empty_payload(payload, RequestFrame::Close),
         5 => empty_payload(payload, RequestFrame::Backup),
         7 => empty_payload(payload, RequestFrame::BackupStream),
-        8 if payload.len() >= 24 => Ok(RequestFrame::Cancel {
+        8 if payload.len() >= CANCEL_ID_LEN => Ok(RequestFrame::Cancel {
             epoch: payload[..16].try_into().unwrap(),
-            request: u64::from_be_bytes(payload[16..24].try_into().unwrap()),
-            token: String::from_utf8(payload[24..].to_vec()).map_err(|error| {
+            request: u64::from_be_bytes(payload[16..CANCEL_ID_LEN].try_into().unwrap()),
+            token: String::from_utf8(payload[CANCEL_ID_LEN..].to_vec()).map_err(|error| {
                 Error::Engine(format!("broker cancel token is not UTF-8: {error}"))
             })?,
         }),
@@ -153,6 +163,10 @@ fn write_frame(writer: &mut impl Write, kind: u8, payload: &[u8]) -> Result<()> 
 }
 
 fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
+    read_frame_bounded(reader, MAX_FRAME_LEN)
+}
+
+fn read_frame_bounded(reader: &mut impl Read, limit: u64) -> Result<(u8, Vec<u8>)> {
     let mut header = [0_u8; HEADER_LEN];
     reader
         .read_exact(&mut header)
@@ -166,11 +180,11 @@ fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
             .try_into()
             .expect("frame header contains an 8-byte payload length"),
     );
-    let limit = if kind == 103 {
+    let limit = limit.min(if kind == 103 {
         BACKUP_CHUNK_LEN as u64
     } else {
         MAX_FRAME_LEN
-    };
+    });
     if len > limit {
         return Err(Error::Engine(format!(
             "broker frame payload length {len} exceeds limit {limit}"
@@ -226,7 +240,14 @@ mod tests {
         assert_eq!(bytes[4], 8);
         assert_eq!(&bytes[13..29], &[9; 16]);
         assert_eq!(&bytes[29..37], &42_u64.to_be_bytes());
-        assert_eq!(read_request(&mut bytes.as_slice()).unwrap(), request);
+        let token_len = "token-123".len();
+        assert_eq!(
+            read_handshake(&mut bytes.as_slice(), token_len).unwrap(),
+            request
+        );
+        // The header alone must suffice to reject an over-budget credential.
+        let err = read_handshake(&mut &bytes[..HEADER_LEN], token_len - 1).unwrap_err();
+        assert!(err.to_string().contains("exceeds limit"));
     }
 
     #[test]

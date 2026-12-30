@@ -22,6 +22,8 @@ use crate::socket::LocalSocket;
 use crate::storage::DatabaseStorage;
 use oliphaunt_broker::{exchange, pgwire};
 
+// Cap only the in-memory collector. Streaming output has no total byte limit.
+const MAX_BUFFERED_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 const ENV_BROKER: &str = "OLIPHAUNT_BROKER";
 const ENV_BROKER_ASSET_DIR: &str = "OLIPHAUNT_BROKER_ASSET_DIR";
 const ENV_BROKER_TRANSPORT: &str = "OLIPHAUNT_BROKER_TRANSPORT";
@@ -153,11 +155,16 @@ impl EngineSession for NativeBrokerSession {
     fn exec_protocol_raw(&mut self, request: ProtocolRequest) -> Result<ProtocolResponse> {
         let mut bytes = Vec::new();
         match self.exec_protocol_raw_stream(request, &mut |chunk| {
-            if bytes.len().saturating_add(chunk.len()) > oliphaunt_query::wire::MAX_FRONTEND_MESSAGE
-            {
-                return Err(Error::Engine(
-                    "broker buffered response exceeds size limit".to_owned(),
-                ));
+            if bytes.len().saturating_add(chunk.len()) > MAX_BUFFERED_RESPONSE_BYTES {
+                // exchange() only returns this callback error after draining
+                // a matching successful terminal. Transport loss supersedes it.
+                bytes = Vec::new();
+                return Err(Error::broker(exchange::Completion {
+                    reason: exchange::Reason::Callback,
+                    execution: exchange::Execution::Completed,
+                    requires_reopen: false,
+                    detail: "broker buffered response exceeds size limit".to_owned(),
+                }));
             }
             bytes.extend_from_slice(chunk);
             Ok(())
@@ -174,11 +181,18 @@ impl EngineSession for NativeBrokerSession {
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> ProtocolStreamOutcome {
         if let Err(error) = exchange::validate_input(request.as_bytes()) {
-            return ProtocolStreamOutcome::ReadyForQuery(Err(Error::Engine(error.to_string())));
+            return ProtocolStreamOutcome::ReadyForQuery(Err(Error::broker(
+                exchange::Completion {
+                    reason: exchange::Reason::InvalidRequest,
+                    execution: exchange::Execution::NotStarted,
+                    requires_reopen: false,
+                    detail: error.to_string(),
+                },
+            )));
         }
         let active = match self.cancel.start() {
             Ok(active) => active,
-            Err(error) => return ProtocolStreamOutcome::ReadyForQuery(Err(error)),
+            Err(error) => return ProtocolStreamOutcome::SessionStateUnknown(error),
         };
         let transport = match self.ensure_transport() {
             Ok(transport) => transport,
@@ -197,12 +211,12 @@ impl EngineSession for NativeBrokerSession {
                 let result = if completion.reason == exchange::Reason::Success {
                     callback_error.map_or(Ok(()), Err)
                 } else {
-                    Err(Error::Engine(completion.detail))
+                    Err(Error::broker(completion))
                 };
                 ProtocolStreamOutcome::ReadyForQuery(result)
             }
             Ok((completion, _)) => ProtocolStreamOutcome::SessionStateUnknown(
-                self.mark_broker_failed(Error::Engine(completion.detail)),
+                self.mark_broker_failed(Error::broker(completion)),
             ),
             Err(error) => ProtocolStreamOutcome::SessionStateUnknown(
                 self.mark_broker_failed(Error::Engine(error.to_string())),
@@ -382,12 +396,14 @@ impl BrokerCancel {
 }
 
 impl EngineCancel for BrokerCancel {
-    fn cancel(&self) -> Result<()> {
-        let request = self
-            .state
+    fn capture_request(&self) -> Result<Option<u64>> {
+        self.state
             .lock()
-            .map_err(|_| Error::Engine("broker request lock poisoned".into()))?
-            .active;
+            .map(|state| state.active)
+            .map_err(|_| Error::Engine("broker request lock poisoned".into()))
+    }
+
+    fn cancel(&self, request: Option<u64>) -> Result<()> {
         let Some(request) = request else {
             return Ok(());
         };
@@ -1137,6 +1153,46 @@ fn create_temporary_ipc_dir() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_cancellation_cannot_target_the_next_exchange() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let broker = Arc::new(BrokerCancel::new(
+            listener.local_addr().unwrap().to_string(),
+            [9; 16],
+            "secret".into(),
+            DEFAULT_CONTROL_TIMEOUT,
+        ));
+        let gate = crate::cancellation::CancellationGate::with_target(Some(broker.clone()));
+        let idle = gate.admit().unwrap();
+        let first = broker.start().unwrap();
+        let original = first.request;
+        let delayed = gate.admit().unwrap();
+        drop(first);
+        let next = broker.start().unwrap();
+        assert_ne!(next.request, original);
+
+        // Dispatch both admissions after the owner has moved on.
+        idle.cancel().unwrap();
+        let (sent, received) = mpsc::channel();
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let RequestFrame::Cancel { request, .. } =
+                oliphaunt_broker::ipc::read_request(&mut stream).unwrap()
+            else {
+                panic!("expected a cancellation");
+            };
+            sent.send(request).unwrap();
+            oliphaunt_broker::ipc::write_response(&mut stream, ResponseFrame::Ok(Vec::new()))
+                .unwrap();
+        });
+        delayed.cancel().unwrap();
+        assert_eq!(
+            received.recv_timeout(DEFAULT_CONTROL_TIMEOUT).unwrap(),
+            original
+        );
+        peer.join().unwrap();
+    }
 
     #[test]
     fn close_bounds_a_silent_control_peer_with_the_configured_budget() {

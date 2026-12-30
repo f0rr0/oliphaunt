@@ -60,7 +60,13 @@ pub(crate) trait EngineSession: Send + 'static {
 }
 
 pub(crate) trait EngineCancel: Send + Sync + 'static {
-    fn cancel(&self) -> Result<()>;
+    // Snapshot the broker request at admission, before dispatching control I/O
+    // to another thread. Direct backends have no per-request identity.
+    fn capture_request(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn cancel(&self, request: Option<u64>) -> Result<()>;
 }
 
 #[cfg(test)]

@@ -1802,7 +1802,7 @@ mod tests {
             release: mpsc::Sender<()>,
         }
         impl EngineCancel for Cancel {
-            fn cancel(&self) -> Result<()> {
+            fn cancel(&self, _request: Option<u64>) -> Result<()> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 let _ = self.release.send(());
                 Ok(())
@@ -3121,7 +3121,7 @@ mod tests {
     }
 
     impl EngineCancel for BlockingCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             if let Some(started) = self
                 .started
                 .lock()
@@ -3231,7 +3231,7 @@ mod tests {
     }
 
     impl EngineCancel for CountingCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }

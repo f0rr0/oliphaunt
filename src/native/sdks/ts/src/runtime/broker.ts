@@ -23,7 +23,11 @@ import {
 } from './broker-frames.js';
 import { type ByteStream, withStreamDeadline } from './byte-stream.js';
 import { authenticatePostgresStream } from './pgwire.js';
-import { BrokerExchangeClient, rawExchangeRecovered } from './broker-exchange.js';
+import {
+  BrokerExchangeClient,
+  BrokerExchangeError,
+  rawExchangeRecovered,
+} from './broker-exchange.js';
 import { throwCollectedCloseFailures } from './close.js';
 import { createForgottenRuntimeHandleCleanup } from './forgotten-handle.js';
 import {
@@ -49,6 +53,8 @@ import {
   lifecycleTimeoutMs,
 } from './timeouts.js';
 
+// Cap only the in-memory collector. Streaming output has no total byte limit.
+const MAX_BUFFERED_RESPONSE_BYTES = 128 * 1024 * 1024;
 const READY_PREFIX = 'OLIPHAUNT_BROKER_READY ';
 const ERROR_PREFIX = 'OLIPHAUNT_BROKER_ERROR ';
 const LIBOLIPHAUNT_PATH_ENV = 'LIBOLIPHAUNT_PATH';
@@ -199,7 +205,17 @@ export class BrokerHandle {
     let size = 0;
     await this.execProtocolStream(request, (chunk) => {
       size += chunk.length;
-      if (size > 128 * 1024 * 1024) throw new Error('native broker response exceeds 128 MiB');
+      if (size > MAX_BUFFERED_RESPONSE_BYTES) {
+        // The exchange drains before propagating a callback error. An unknown
+        // outcome or a failed terminal takes precedence over collector failure.
+        chunks.length = 0;
+        throw new BrokerExchangeError({
+          reason: 'callback',
+          execution: 'completed',
+          requiresReopen: false,
+          detail: 'native broker response exceeds 128 MiB',
+        });
+      }
       chunks.push(chunk);
     });
     const result = new Uint8Array(size);

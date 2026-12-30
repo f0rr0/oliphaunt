@@ -389,8 +389,9 @@ impl Oliphaunt {
 
     /// Execute raw PostgreSQL protocol bytes synchronously.
     ///
-    /// A runtime failure that returns no complete response poisons the session
-    /// until close because its PostgreSQL boundary is unknown.
+    /// An unknown transport outcome requires closing the session. A broker
+    /// rejection before execution or a local buffering failure after a healthy
+    /// terminal leaves the raw session usable.
     pub fn exec_protocol_raw(&mut self, request: impl AsRef<[u8]>) -> Result<Vec<u8>> {
         self.exec_protocol_response(ProtocolRequest::new(request.as_ref().to_vec()))
             .map(ProtocolResponse::into_bytes)
@@ -630,9 +631,7 @@ impl Oliphaunt {
             .as_deref_mut()
             .ok_or(Error::EngineStopped)?
             .exec_protocol_raw(request);
-        if result.is_err() {
-            // A raw response is the caller's responsibility, but a runtime
-            // error means no complete PostgreSQL boundary was returned at all.
+        if result.as_ref().is_err_and(Error::requires_reopen) {
             self.transaction_poisoned.store(true, Ordering::SeqCst);
         }
         result
@@ -1174,7 +1173,7 @@ mod tests {
     }
 
     impl EngineCancel for CountingCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -1186,7 +1185,7 @@ mod tests {
     }
 
     impl EngineCancel for ReentrantCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let nested = self
                 .nested
@@ -1203,7 +1202,7 @@ mod tests {
     struct PanickingCancel;
 
     impl EngineCancel for PanickingCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             panic!("cancellation panic probe")
         }
     }
@@ -1258,7 +1257,7 @@ mod tests {
     }
 
     impl EngineCancel for BlockingCancel {
-        fn cancel(&self) -> Result<()> {
+        fn cancel(&self, _request: Option<u64>) -> Result<()> {
             if let Some(started) = self
                 .started
                 .lock()
@@ -1433,6 +1432,52 @@ mod tests {
                 "raw transport failed before ReadyForQuery".to_owned(),
             ))
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn structured_calls_need_readiness_after_execution_even_on_a_healthy_raw_channel() {
+        use oliphaunt_broker::exchange::{Completion, Execution, Reason};
+
+        let rejected = Error::broker(Completion {
+            reason: Reason::InvalidRequest,
+            execution: Execution::NotStarted,
+            requires_reopen: false,
+            detail: "rejected".into(),
+        });
+        let overflow = Error::broker(Completion {
+            reason: Reason::Callback,
+            execution: Execution::Completed,
+            requires_reopen: false,
+            detail: "overflow".into(),
+        });
+        let session = ScriptedSession::new([
+            Err(rejected.clone()),
+            Err(rejected),
+            Err(overflow.clone()),
+            Ok(ProtocolResponse::new([7])),
+            Err(overflow),
+        ]);
+        let mut database = Oliphaunt::from_session(Box::new(session));
+        expect_error(database.query("SELECT 1"), ErrorKind::Other, "rejected");
+        expect_error(
+            database.exec_protocol_raw([1]),
+            ErrorKind::Other,
+            "rejected",
+        );
+        expect_error(
+            database.exec_protocol_raw([2]),
+            ErrorKind::Other,
+            "overflow",
+        );
+        assert_eq!(database.exec_protocol_raw([3]).unwrap(), [7]);
+        expect_error(database.query("SELECT 1"), ErrorKind::Other, "overflow");
+        expect_error(
+            database.exec_protocol_raw([4]),
+            ErrorKind::Other,
+            SESSION_STATE_UNKNOWN,
+        );
+        database.close().unwrap();
     }
 
     #[test]

@@ -23,7 +23,7 @@ impl NativeRuntime for OliphauntRuntime {
     }
 }
 impl EngineCancel for NativeCancel {
-    fn cancel(&self) -> Result<()> {
+    fn cancel(&self, _request: Option<u64>) -> Result<()> {
         NativeCancel::cancel(self).map_err(Into::into)
     }
 }

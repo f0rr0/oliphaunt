@@ -130,6 +130,68 @@ test('broker negotiates after PostgreSQL authentication and reads fragmented/coa
   assert.equal((await readBrokerExchangeFrame(written)).kind, 5);
 });
 
+function brokerHandle(client: BrokerExchangeClient, port: number): BrokerHandle {
+  return new BrokerHandle(
+    normalizeOpenConfig(
+      { topology: 'broker' },
+      { instanceDirectory: '/unused', temporaryDirectory: false },
+    ),
+    {
+      child: {
+        stdout: Readable.from([]),
+        kill() {},
+        async wait() {
+          return 0;
+        },
+        async exited() {
+          return 0;
+        },
+      },
+      stream: new MemoryDuplexStream(),
+      client,
+      controlEndpoint: { kind: 'tcp', host: '127.0.0.1', port },
+      authToken: 'secret',
+    },
+    1000,
+  );
+}
+
+test('buffer overflow is recoverable only after a matching terminal', async () => {
+  // Replay a single record without allocating a 128 MiB response in the test.
+  const payload = new Uint8Array(BROKER_EXCHANGE_CHUNK_BYTES);
+  const header = record(4, 1n, payload).subarray(0, -payload.length);
+  for (const complete of [true, false]) {
+    let remaining = (128 * 1024 * 1024) / payload.length + 1;
+    const tail = new MemoryDuplexStream(complete ? [terminal(1n), terminal(2n)] : [terminal(2n)]);
+    const client = new BrokerExchangeClient(
+      {
+        async readExactly(length) {
+          if (remaining === 0) return tail.readExactly(length);
+          if (length === header.length) return header;
+          assert.equal(length, payload.length);
+          remaining--;
+          return payload;
+        },
+        async writeAll() {},
+        async close() {},
+      },
+      epoch,
+    );
+    const handle = brokerHandle(client, 0);
+    if (complete) {
+      await assert.rejects(handle.execProtocolRaw(query), {
+        reason: 'callback',
+        execution: 'completed',
+        requiresReopen: false,
+      });
+      assert.equal((await handle.execProtocolRaw(query)).length, 0);
+    } else {
+      await assert.rejects(handle.execProtocolRaw(query), /identity mismatch/);
+      await assert.rejects(handle.execProtocolRaw(query), /close and reopen/);
+    }
+  }
+});
+
 test('out-of-band cancellation keeps its original request while the next exchange starts', async () => {
   let releaseFirst!: () => void;
   const firstReady = new Promise<void>((resolve) => {
@@ -177,29 +239,7 @@ test('out-of-band cancellation keeps its original request while the next exchang
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const handle = new BrokerHandle(
-    normalizeOpenConfig(
-      { topology: 'broker' },
-      { instanceDirectory: '/unused', temporaryDirectory: false },
-    ),
-    {
-      child: {
-        stdout: Readable.from([]),
-        kill() {},
-        async wait() {
-          return 0;
-        },
-        async exited() {
-          return 0;
-        },
-      },
-      stream: new MemoryDuplexStream(),
-      client,
-      controlEndpoint: { kind: 'tcp', host: '127.0.0.1', port: address.port },
-      authToken: 'secret',
-    },
-    1000,
-  );
+  const handle = brokerHandle(client, address.port);
   try {
     await handle.cancel();
     assert.equal(cancelRequest, undefined, 'idle cancellation opens no management connection');
