@@ -154,8 +154,7 @@ The table records omitted-policy behavior. Explicit `admission` supplies both
 work stays charged through completion, an oversized operation runs alone, and
 following zero-input work cannot bypass it. JS shares normalization/accounting
 in the query package; Rust shares the public limits type in its query package.
-Rust owners retain their existing fair waiting and mobile/JS owners their
-rejection behavior. Boundary and recovery tests cover these changes. A transaction
+Ordinary Rust futures wait fairly. Mobile and JS owners reject overload. Boundary and recovery tests cover these changes. A transaction
 lease is separate from an operation reservation, so child queries must not
 inherit an occupied parent slot for the entire callback.
 
@@ -500,10 +499,11 @@ options would accept settings those SDKs cannot enforce.
 
 This checkout implements explicit admission on all seven asynchronous SDK
 surfaces, OPFS helper concurrency, native TypeScript file-URL inputs and strict
-legacy numeric override validation. Omitted admission preserves each product's
-release points and defaults. Explicit BEGIN admission releases before the
-transaction callback; the transaction lease has its own lifetime. Recovery
-controls remain outside ordinary admission;
+legacy numeric override validation. Rust retains its default queue-count
+release points. The TypeScript and mobile pending-work ceilings and the Rust
+byte budgets change overload behavior relative to main. BEGIN releases before
+the transaction callback. The transaction lease has its own lifetime.
+Recovery controls remain outside ordinary admission. Public
 server endpoints and static restore reject a database admission setting.
 
 The product-owned Moon checks passed for native/WASIX Rust, shared Rust/TS query,
@@ -551,7 +551,7 @@ found Wasmer's separate dedicated task pool. Its default is now named at the
 upstream constructor and independently selectable; the shared host reuses it
 instead of constructing a pool for every tool. The options above now reach
 their owners, rather than accepting a field that an inner fixed limit defeats.
-Numerical defaults stay at their previous values. The intentional admission correction
+The desktop login limit retains the number 16 per endpoint. It
 counts pending logins instead of retaining slots for authenticated clients, and
 management has its own allowance.
 

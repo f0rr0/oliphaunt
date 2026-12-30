@@ -126,11 +126,13 @@ There is no public checkpoint convenience. PostgreSQL already exposes
 `execute("CHECKPOINT")` or the language-equivalent call. Runtime persistence
 and first-open publication boundaries remain internal.
 
-Embedded WAL pressure also schedules PostgreSQL's own checkpoint work at a safe
-idle boundary before readiness. CommandComplete alone is not operation success:
-implicit commit or deferred maintenance can still emit ErrorResponse before
-ReadyForQuery. Structured parsers preserve that PostgreSQL error and its
-SQLSTATE, while continuing to reject duplicate result completions.
+WAL pressure schedules PostgreSQL checkpoint work at a safe idle boundary.
+Native reports a recoverable maintenance failure after command completion as
+a warning with the original SQLSTATE and defers further work. WASIX may return
+a late checkpoint error. CommandComplete alone cannot prove success. Implicit
+commit can still fail before ReadyForQuery. Preserve PostgreSQL errors and
+their SQLSTATE, reject duplicate result completions and never infer that the
+caller should replay SQL.
 
 `describe` reports wire facts, not inferred SQL syntax or promised codec
 objects. An unsuccessful description still drains to the readiness boundary

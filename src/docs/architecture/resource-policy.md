@@ -222,7 +222,7 @@ of those transport limits and is not a total-memory bound.
 
 ## Admission semantics
 
-### Legacy behavior when admission is omitted
+### Defaults and queue ownership
 
 | Owner | Count release | Byte accounting and release | Saturation |
 | --- | --- | --- | --- |
@@ -236,8 +236,9 @@ Source owners are `src/query/ts/src/operation-budget.ts`, native Rust
 `executor.rs`, WASIX Rust `async_api.rs`, Swift `Oliphaunt.swift` and
 `OliphauntQuery.swift`, and Kotlin `Oliphaunt.kt`. The current count defaults
 are 256 queued commands for native Rust and 64 for the other listed gates;
-all use a 128 MiB byte budget. Those legacy count values are not equivalent. Explicit settings use the common
-pending-operation lifetime below.
+all use a 128 MiB byte budget. The Rust count defaults apply to queued
+work. Explicit Rust limits include execution. TypeScript always uses the
+same pending-operation lifetime, including when its limits are omitted.
 
 ### Recommended common contract
 
@@ -260,7 +261,7 @@ pending-operation lifetime below.
 5. Clones and transaction handles share the database policy. Transaction
    ownership is a separate lease: do not hold an ordinary reservation around
    the whole callback, which would deadlock child queries with a limit of one.
-   Explicit admission charges BEGIN until its owner completes, then releases
+   Admission charges BEGIN until its owner completes, then releases
    before invoking the callback. Commit, rollback, cancel and close
    must remain admissible for recovery while ordinary capacity is exhausted.
 6. Within an SDK, transfer the logical reservation between its queue and
@@ -271,25 +272,23 @@ pending-operation lifetime below.
 
 ### Compatibility and adoption
 
-Omitting admission configuration preserves the existing product behavior,
-including its count/byte release points, numerical defaults and wait/reject
-behavior. An explicit admission value supplies both `maxPendingOperations` and
-`highWaterMarkBytes` and uses the common contract above. Reject an
-incomplete admission object rather than merging a pending-operation setting
-with a legacy queued-only default. No public legacy-mode switch is needed.
+The 64-operation TypeScript and mobile gates and the 128 MiB input allowances
+are new relative to main. The September [queue reproduction](https://github.com/f0rr0/oliphaunt/issues/203#issuecomment-5577256020)
+demonstrated unbounded snapshots. Its workload size did not establish an
+optimal limit. These starting values trade burst tolerance for retained input
+and waiting time.
 
-This distinction makes configuring a limit a deliberate choice while keeping
-existing integrations stable. Raising an explicit limit must also reach any
-underlying owner; a lower fixed legacy cap must not silently defeat it.
-Changing omitted/default behavior to the common contract is a separate release
-decision after qualification. Swift preserves the omitted path's error ordering
-and avoids additional size scans; explicit settings reserve before encoding.
+Supply both `maxPendingOperations` and `highWaterMarkBytes` when overriding
+admission. TypeScript counts BEGIN and ordinary operations identically with
+omitted or explicit defaults. A pre-submission rejection carries the code
+`OLIPHAUNT_QUEUE_FULL`. Finishing an admitted query after type inference
+uses the active encoder's workspace outside the waiting-input budget.
 
-Aligning the Rust release points is a behavior change. Parameterizing their
-current constants alone does not implement this contract. Compare accepted
-bursts and waiting time against the baseline; unchanged numeric values do not
-prove unchanged admission. Do not publish `maxPendingOperations` in one SDK
-with an undocumented queued-only interpretation.
+Rust retains fair waiting and the historical dequeue points for its default
+counts. Explicit Rust limits include the running operation. Swift preserves
+the validation order of the omitted path and reserves before encoding for
+explicit limits. Compare accepted bursts and waiting time by SDK when changing
+these policies. Ensure recovery is possible with one slot.
 
 ## Buffering, batching and response acceptance
 

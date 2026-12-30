@@ -51,18 +51,21 @@ Treat a queue capacity, a read batch and an input limit as different settings. M
 
 | Resource | Current behavior | Developer tradeoff |
 | --- | --- | --- |
-| Async operation admission | Omitting `admission` preserves the defaults: 64 pending operations in TypeScript, Swift and Kotlin; 256 queued commands in native Rust and 64 in WASIX Rust. Explicit settings include executing work | More waiting work retains more input without adding SQL execution parallelism. Ordinary Rust futures wait for capacity; TS/Swift/Kotlin reject full admission |
+| Async operation admission | TypeScript, Swift and Kotlin default to 64 pending operations including execution. Rust defaults to 256 queued native commands or 64 queued WASIX commands. Explicit Rust limits also include execution | More outstanding work absorbs bursts and can increase waiting time. SQL on one session stays serial |
 | Admitted input | These gates use a 128 MiB byte budget and permit a larger single input under their admission rules | This is a watermark for owned input, not a hard limit on total database or process memory. Explicit Swift settings reserve before structured packet encoding |
 | Browser tool channels | Each channel has 256 KiB of usable capacity; a tool uses separate protocol and optional output channels | Full channels apply backpressure. Multiple channels and databases multiply the allocation |
 | Read and callback batches | WASIX protocol callbacks deliver at most 64 KiB at a time | Large results can span many chunks. Chunk size does not limit total output or remove a single-message acceptance limit |
 | OPFS helper I/O | Setup, snapshot reads and cleanup default to at most 16 concurrent operations per helper batch; `opfs(name, { maxConcurrentIO })` selects another positive count | Concurrency trades overlapping file work against storage contention. Changed-file publication retains its separate ordering |
-| OPFS spare handles | Worker OPFS maintains 32 unused handles by default; `opfs(name, { spareFileCount })` accepts a non-negative count | More handles reduce overflow staging but increase startup and browser resource use. This reserve does not cap database file count |
+| OPFS spare handles | Worker OPFS targets 32 unused handles by default. `opfs(name, { spareFileCount })` accepts a non-negative count | More handles reduce overflow staging but increase startup and browser resource use. This reserve does not cap database file count |
 | Desktop broker login | Each accepted SQL or management connection has five seconds to complete its handshake by default | A larger deadline allows slower login but retains unauthenticated connections longer. It ends after login and does not limit queries or backups |
 | Guest memory | Embedded WASIX artifacts start with 128 MiB of linear memory, including an 8 MiB guest C stack | These are artifact settings. More guest stack reduces heap headroom within the same memory. The host engine's execution stack is separate |
 
-Admission has the same explicit field meanings across the asynchronous SDKs. Omitting it retains each SDK's existing accounting. Transport, artifact and PostgreSQL settings have their own owners; these budgets do not establish a total process-memory bound.
+Admission has the same explicit field meanings across the asynchronous SDKs. With omitted limits, the Rust count covers waiting work and the other SDKs count active work too. Transport, artifact and PostgreSQL settings have their own owners; these budgets do not establish a total process-memory bound.
 
-Native TypeScript broker mode separately limits a collected SQL response to 128 MiB. Raw response streaming avoids that aggregate collection, but the broker's PostgreSQL reader still limits each backend message to its 128 MiB length-field policy. One large row can exceed a message limit even when the transport delivers small chunks. Streaming tool destinations also avoid complete stdout collection, while PostgreSQL and your destination retain their own memory costs.
+The native TypeScript broker caps a **collected** SQL response at 128 MiB.
+Raw streaming can deliver a larger response, including a single larger row,
+in bounded chunks. Increasing the input watermark cannot lift a request or
+collection limit. PostgreSQL and the destination still have their own limits.
 
 ## Tune the controls available today
 
@@ -83,21 +86,27 @@ const db = await Oliphaunt.open({
 | `maxPendingOperations` | Admitted preparation, queued and executing operations on one database; transaction handles share it | Accepts a larger burst and can increase queue delay; SQL still runs in order |
 | `highWaterMarkBytes` | Conservative allowance for owned inputs and fixed transport allocations, retained until the owner finishes | Retains more waiting input; does not limit results or PostgreSQL memory |
 
-A single operation above the watermark runs alone. While it owns the allowance,
-zero-input operations also wait or reject. Rust futures wait fairly for capacity;
-TypeScript, Swift and Kotlin reject full admission. Rust futures still waiting
-for admission do not own a slot; their caller inputs are outside the allowance. Cancel, close and transaction
-settlement retain their recovery path. BEGIN uses ordinary admission and releases
-before the callback starts. The callback has a separate transaction lease, so a
-limit of one is usable.
-Known packet sizes and protected copies are reserved before allocation.
-TypeScript counts eight bytes per parameter slot at every array depth in
-addition to the data copied for each value. This estimates retained input.
-JSON
-inspection and custom encoders must produce a value before its encoded size is
-known. Type inference or custom encoders can require an additional allowance
-and reject final packet preparation; user code and result allocations are
-outside the budget.
+An otherwise valid operation can exceed the watermark when it runs alone.
+Rust futures wait fairly for capacity. Swift, Kotlin and TypeScript reject
+overload. Cancellation, close and transaction settlement remain available.
+BEGIN releases its reservation before invoking the transaction callback,
+so a one-operation limit works for sequential calls inside a transaction.
+
+**Upgrading from earlier releases.** A burst of 65 independent TypeScript
+writes can now reject the last call while the first 64 commit. An omitted
+policy and explicit defaults behave identically in TypeScript. Limit concurrent
+submissions or use a transaction when the writes must succeed together.
+`OperationQueueFullError` has `code` equal to `OLIPHAUNT_QUEUE_FULL` and
+`execution` equal to `not-started`. Only the rejected operation is known
+to have been refused before submission. Never replay the whole burst on
+that basis.
+
+TypeScript accounts for retained snapshots and packets, including an
+eight-byte estimate per array slot. Once encoded, the packet replaces the
+temporary input charge. The working space of the active encoder, custom
+conversions, caller-owned values, results and PostgreSQL memory are outside
+the queue budget. A later request cannot consume the space needed to finish
+binding an earlier query after server-side type inference.
 
 Supply the same two values through each language's existing configuration:
 
@@ -140,7 +149,8 @@ const storage = opfs('main', {
 setup, snapshot, restore and cleanup work. Higher values can reduce setup time
 until storage contention dominates. This does not parallelize SQL.
 
-`spareFileCount` defaults to 32 unused synchronous file handles in worker OPFS.
+`spareFileCount` sets a target of 32 unused synchronous file handles by default.
+Worker OPFS gives required files and the recovery journal priority over spares.
 Higher values cost startup work and browser resources but reduce staging when a
 query creates many files. Zero is allowed. The reserve does not limit the total
 number of database files: overflow files are staged and saved in the recovery
@@ -220,13 +230,15 @@ when you select those overrides.
 | `broker.recoveryTimeoutMs` / `.broker_recovery_timeout(Duration)` | 3 seconds to settle a disconnected stream before retiring the helper | Gives PostgreSQL longer to recover; delays forced cleanup |
 | `broker.maxPendingHandshakes` / `.broker_max_pending_handshakes(count)` | 16 incomplete logins **per endpoint**. SQL and management have independent allowances; authenticated connections release their slot | Allows more simultaneous logins and retains more unauthenticated sockets |
 | `timeouts.startupTimeoutMs` / `.startup_timeout(Duration)` | Helper launch through protocol readiness, after asset resolution. Native TS defaults to 60 seconds; Rust to 20 seconds | Allows slower startup and delays detection of a stalled helper |
-| `timeouts.shutdownTimeoutMs` / `.shutdown_timeout(Duration)` | 5 seconds shared by graceful stop commands, control receipts and process exit, after ordinary work drains; forced reaping gets a separate allowance of the same length | Gives shutdown longer to finish before escalation |
+| `timeouts.shutdownTimeoutMs` / `.shutdown_timeout(Duration)` | 5 seconds for control receipts including cancellation. Graceful stop shares a deadline with process exit after work drains. Forced reaping has a separate allowance of the same length | Gives shutdown longer to finish before escalation |
 
 The two lifecycle settings also work on native server handles. Direct native
 placement rejects them. Typed selections override the existing process
 environment defaults. The native backend has a separate readiness wait, normally
 60 seconds, selected by `OLIPHAUNT_STARTUP_TIMEOUT_MS`; a larger helper deadline
 does not raise that inner wait. Pending-login counts must be positive and fit a `u32`.
+The broker sizes login reads from its credential. Management also allows the
+exchange identity needed for cancellation.
 New timeout values must fit the portable millisecond range above. Management
 admission remains available when SQL logins are full. SDK cancellation targets
 the request active when called, so delayed delivery cannot cancel later work.
@@ -263,11 +275,11 @@ val options = OliphauntBrokerOptions(
 val db = OliphauntBroker.open(context, config, options)
 ```
 
-React Native forwards the same selections to the platform client and worker:
+React Native selects broker topology in the native build. When built for broker
+mode, pass these options to the platform client and worker.
 
 ```ts
 const db = await Oliphaunt.open({
-  topology: 'broker',
   broker: {
     startupTimeoutMs: 30_000,
     recoveryTimeoutMs: 3_000,
@@ -360,6 +372,12 @@ browser tools have no startup deadline unless selected. Expiry stops the owned
 guest/Worker and waits for cleanup; blocking host work may delay that cleanup.
 
 ## Select physical archive limits
+
+A policy rejection raises `WasixStorageError` with code `archive-limit`.
+The message identifies the field, observed value and maximum. Check the
+selected policy before discarding a backup. Restore checks the total input
+size before copying it or sending it to a Worker.
+
 
 WASIX TypeScript physical backup and restore accept the same per-call policy:
 
