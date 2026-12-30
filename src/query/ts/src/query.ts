@@ -437,18 +437,35 @@ export type QueryPlan =
       bind(parameterTypeOids: ReadonlyArray<number>): Uint8Array;
     }>;
 
+/** @internal Reserve input before copying. A complete packet replaces its preparation allowance. */
+export type RetainInput = (bytes: number, mode?: 'replace') => void;
+
+// Match TextEncoder without allocating a speculative copy. An unpaired UTF-16
+// surrogate becomes the three-byte replacement character.
+function utf8Length(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const scalar = value.codePointAt(index)!;
+    if (scalar > 0xffff) {
+      bytes += 4;
+      index++;
+    } else {
+      bytes += scalar < 0x80 ? 1 : scalar < 0x800 ? 2 : 3;
+    }
+  }
+  return bytes;
+}
+
 export function planQuery(
   sql: string,
   parameters: ReadonlyArray<QueryParam> = [],
   options: ParameterOptions = {},
-  retain?: (bytes: number) => void,
-  reserveBeforeEncoding = false,
+  retain?: RetainInput,
 ): QueryPlan {
-  validateStatementInput(sql, parameters);
+  const count = parameters.length;
+  validateStatementInput(sql, count);
   assertNoTopLevelCopy(sql);
-  // UTF-16 code units need at most three UTF-8 bytes each; reserve scratch before encoding.
-  if (reserveBeforeEncoding) retain?.(sql.length * 3);
-  const snapshot = snapshotParameters(parameters, retain);
+  const snapshot = snapshotParameters(parameters, retain, count);
   const encoders =
     options.encoders === undefined ? undefined : Object.freeze({ ...options.encoders });
   const declaredTypeOids = snapshot.map(parameterDeclaredTypeOid);
@@ -456,15 +473,15 @@ export function planQuery(
     const normalized = snapshot.map((parameter, index) =>
       normalizeQueryParam(parameter, declaredTypeOids[index]!, encoders),
     );
-    if (reserveBeforeEncoding)
-      retain?.(parseBindExecuteLength(sql.length * 3, declaredTypeOids.length, normalized));
-    const input = encodeParseBindExecute(sql, declaredTypeOids, normalized);
-    if (!reserveBeforeEncoding) retain?.(input.byteLength);
-    return { kind: 'complete', input };
+    retain?.(
+      parseBindExecuteLength(utf8Length(sql), declaredTypeOids.length, normalized),
+      'replace',
+    );
+    return { kind: 'complete', input: encodeParseBindExecute(sql, declaredTypeOids, normalized) };
   }
-  if (reserveBeforeEncoding) retain?.(sql.length * 3 + 21 + declaredTypeOids.length * 4);
-  const input = describeQuery(sql, declaredTypeOids);
-  if (!reserveBeforeEncoding) retain?.(input.byteLength);
+  // Keep the original SQL and parameter snapshots until the owner can bind.
+  retain?.(sql.length * 2);
+  const input = describeQuery(sql, declaredTypeOids, retain);
   return {
     kind: 'describe',
     input,
@@ -480,8 +497,8 @@ export function planQuery(
       const normalized = snapshot.map((parameter, index) =>
         normalizeQueryParam(parameter, parameterTypeOids[index]!, encoders),
       );
-      if (reserveBeforeEncoding)
-        retain?.(parseBindExecuteLength(sql.length * 3, parameterTypeOids.length, normalized));
+      // Bind runs on the single executing owner. Its temporary packet is not
+      // queued input. A later submission must never revoke this one's slot.
       return encodeParseBindExecute(sql, parameterTypeOids, normalized);
     },
   };
@@ -503,13 +520,21 @@ export function extendedQuery(
 export function describeQuery(
   sql: string,
   parameterTypeOids: ReadonlyArray<number> = [],
+  retain?: RetainInput,
 ): Uint8Array {
-  validateStatementInput(sql, parameterTypeOids);
-  for (const typeOid of parameterTypeOids) validateTypeOid(typeOid, true);
+  const count = parameterTypeOids.length;
+  validateStatementInput(sql, count);
+  const overhead = 21 + count * 4;
+  retain?.(utf8Length(sql) + overhead);
+  const oids = new Array<number>(count);
+  for (let index = 0; index < count; index++) {
+    const oid = parameterTypeOids[index]!;
+    validateTypeOid(oid, true);
+    oids[index] = oid;
+  }
   const sqlBytes = utf8Encoder.encode(sql);
-  const parseBodyLength = sqlBytes.length + 4 + parameterTypeOids.length * 4;
-  const packet = new ByteWriter(parseBodyLength + 17);
-  writeParse(packet, sqlBytes, parameterTypeOids);
+  const packet = new ByteWriter(sqlBytes.length + overhead);
+  writeParse(packet, sqlBytes, oids);
   packet.message(0x44, 2);
   packet.u8(0x53);
   packet.u8(0);
@@ -1419,8 +1444,8 @@ function parameterDeclaredTypeOid(parameter: QueryParam): number {
 function snapshotParameters(
   values: readonly unknown[],
   retain?: (bytes: number) => void,
+  length = values.length,
 ): QueryParam[] {
-  const length = values.length;
   if (length !== 0) retain?.(length * Float64Array.BYTES_PER_ELEMENT);
   const snapshot = new Array<QueryParam>(length);
   for (let index = 0; index < length; index++)
@@ -1495,9 +1520,9 @@ function isQueryBinaryInput(value: unknown): value is QueryBinaryInput {
   return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
 
-function validateStatementInput(sql: string, parameters: { length: number }): void {
-  if (parameters.length > 0x7fff) {
-    throw new Error('extended query supports at most 32767 parameters, got ' + parameters.length);
+function validateStatementInput(sql: string, count: number): void {
+  if (count > 0x7fff) {
+    throw new Error('extended query supports at most 32767 parameters, got ' + count);
   }
   if (sql.includes('\0')) throw new Error('extended query SQL must not contain NUL bytes');
 }
@@ -1903,8 +1928,9 @@ export function assertNoTransactionChain(sql: string): void {
   }
 }
 
-export function structuredSimpleQuery(sql: string): Uint8Array {
+export function structuredSimpleQuery(sql: string, retain?: RetainInput): Uint8Array {
   assertNoTopLevelCopy(sql);
+  retain?.(utf8Length(sql) + 6);
   return simpleQuery(sql);
 }
 

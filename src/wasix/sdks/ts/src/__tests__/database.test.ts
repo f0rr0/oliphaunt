@@ -77,6 +77,11 @@ describe('WASIX database recovery state', () => {
     await expect(database.execProtocolRaw(Uint8Array.of(2))).rejects.toThrow(
       /operation queue is full/,
     );
+    await expect(database.transaction(() => {})).rejects.toMatchObject({
+      name: 'OperationQueueFullError',
+      code: 'OLIPHAUNT_QUEUE_FULL',
+      execution: 'not-started',
+    });
     expect(prepared).toBe(false);
     release();
     await Promise.all(pending);

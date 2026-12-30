@@ -1,12 +1,23 @@
-import { extendedQuery, toUint8Array } from './query.js';
+import { extendedQuery, toUint8Array, type RetainInput } from './query.js';
 
 // BEGIN uses extended-query framing. Derive its fixed packet size from the encoder.
-export const TRANSACTION_BEGIN_REQUEST_BYTES = extendedQuery('BEGIN', []).byteLength;
+const TRANSACTION_BEGIN_REQUEST_BYTES = extendedQuery('BEGIN', []).byteLength;
 
 // Active work stays charged until its owner's closure settles, including cleanup.
 const DEFAULT_MAX_PENDING_OPERATIONS = 64;
 // Retention watermark: one larger operation is allowed when admission is empty.
 const DEFAULT_HIGH_WATER_MARK_BYTES = 128 * 1024 * 1024;
+
+/** The owner rejected this call before submission. Previously admitted work continues. */
+export class OperationQueueFullError extends Error {
+  readonly code = 'OLIPHAUNT_QUEUE_FULL';
+  readonly execution = 'not-started';
+
+  constructor() {
+    super('Oliphaunt operation queue is full; wait for pending work to finish');
+    this.name = 'OperationQueueFullError';
+  }
+}
 
 /** Pending preparation, queued and executing work for one database owner. */
 export type AdmissionLimits = Readonly<{
@@ -45,37 +56,34 @@ export class OperationBudget {
   #count = 0;
   #bytes = 0;
   readonly #limits: AdmissionLimits;
-  readonly configured: boolean;
 
   constructor(limits?: AdmissionLimits) {
-    this.configured = limits !== undefined;
     this.#limits = normalizeAdmissionLimits(limits) ?? {
       maxPendingOperations: DEFAULT_MAX_PENDING_OPERATIONS,
       highWaterMarkBytes: DEFAULT_HIGH_WATER_MARK_BYTES,
     };
   }
 
-  /** Reserve a conservative encoded allowance before allocating a packet. */
-  snapshotEncodedInput(
-    retain: (bytes: number) => void,
-    allowance: number,
-    encode: () => Uint8Array,
-  ): Uint8Array {
-    if (this.configured) retain(allowance);
-    const input = encode();
-    if (!this.configured) retain(input.byteLength);
-    return input;
+  /** BEGIN needs ordinary capacity. The callback holds a lease and can reuse its slot. */
+  admitBegin<T>(
+    enter: (release: () => void) => Promise<T>,
+    ownerTail?: () => Promise<unknown>,
+  ): Promise<T> {
+    return this.admit((retain, release) => {
+      retain(TRANSACTION_BEGIN_REQUEST_BYTES);
+      return enter(release);
+    }, ownerTail);
   }
 
   admit<T>(
-    prepare: (retain: (bytes: number) => void, release: () => void) => Promise<T>,
-    settled: () => Promise<unknown>,
+    prepare: (retain: RetainInput, release: () => void) => Promise<T>,
+    ownerTail?: () => Promise<unknown>,
   ): Promise<T> {
     if (
       this.#count >= this.#limits.maxPendingOperations ||
       this.#bytes >= this.#limits.highWaterMarkBytes
     ) {
-      throw new Error('Oliphaunt operation queue is full; wait for pending work to finish');
+      throw new OperationQueueFullError();
     }
     this.#count++;
     let retained = 0;
@@ -87,25 +95,25 @@ export class OperationBudget {
       this.#bytes -= retained;
     };
     try {
-      const operation = prepare((bytes) => {
+      const operation = prepare((bytes, mode) => {
         if (!Number.isSafeInteger(bytes) || bytes < 0)
           throw new RangeError('invalid retained byte count');
+        // A finished packet can replace the temporary snapshots used to build it.
+        const delta = mode === 'replace' ? bytes - retained : bytes;
         // One large operation retains its existing input limit and runs alone.
-        if (this.#count > 1 && bytes > this.#limits.highWaterMarkBytes - this.#bytes) {
-          throw new Error('Oliphaunt operation queue is full; wait for pending work to finish');
+        if (this.#count > 1 && delta > this.#limits.highWaterMarkBytes - this.#bytes) {
+          throw new OperationQueueFullError();
         }
-        if (!Number.isSafeInteger(this.#bytes + bytes))
+        if (!Number.isSafeInteger(this.#bytes + delta))
           throw new RangeError('retained byte count exceeds safe integer range');
-        retained += bytes;
-        this.#bytes += bytes;
+        retained += delta;
+        this.#bytes += delta;
       }, release);
-      // Owners can release at a shorter stage boundary, such as BEGIN before its
-      // callback. The tail remains a fallback for work skipped before execution.
-      // Expiry can reject a caller before its queued closure releases the input.
-      void settled().then(release, release);
-      // Let an already-settled owner tail release before the caller resumes.
-      // An early expiry still rejects without waiting for that tail.
-      return this.configured ? operation.then((value) => value) : operation;
+      // Observe the same promise as the transaction drain. A new promise here
+      // would independently reject for an unawaited, already-tracked failure.
+      // Only callers with early expiry need a separate owner completion signal.
+      void (ownerTail?.() ?? operation).then(release, release);
+      return operation;
     } catch (error) {
       release();
       throw error;
@@ -115,13 +123,19 @@ export class OperationBudget {
 
 export function snapshotProtocolInput(
   input: Parameters<typeof toUint8Array>[0],
-  retain: (bytes: number) => void,
+  retain?: (bytes: number) => void,
 ): Uint8Array {
   if (Array.isArray(input)) {
-    retain(input.length);
-    return toUint8Array(input);
+    // Iteration can yield more than the reserved length, including via index getters.
+    const length = input.length;
+    retain?.(length);
+    const copy = new Uint8Array(length);
+    for (let index = 0; index < length; index++) copy[index] = input[index]!;
+    return copy;
   }
+  if (!ArrayBuffer.isView(input) && !(input instanceof ArrayBuffer))
+    throw new TypeError('expected an ArrayBuffer, array buffer view or array of bytes');
   const bytes = toUint8Array(input);
-  retain(bytes.byteLength);
+  retain?.(bytes.byteLength);
   return bytes.slice();
 }

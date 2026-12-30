@@ -1,7 +1,6 @@
 import { optionRecord, timeoutMilliseconds } from '@oliphaunt/ts-query/internal/resource-options';
 import {
   OperationBudget,
-  TRANSACTION_BEGIN_REQUEST_BYTES,
   normalizeAdmissionLimits,
   snapshotProtocolInput,
 } from '@oliphaunt/ts-query/internal/operation-budget';
@@ -240,13 +239,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       return this.#operationBudget.admit(
         (retain, release) => {
           this.#assertNoActiveTransaction();
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
           return this.#serialize(
             () =>
               runQueryPlan(
@@ -272,13 +265,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
         (retain, release) => {
           this.#assertNoActiveTransaction();
           const stableOptions = snapshotQueryOptions(options);
-          const plan = planQuery(
-            sql,
-            parameters,
-            stableOptions,
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, stableOptions, retain);
           return this.#serialize(async () => {
             const raw = await runQueryPlan(
               (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
@@ -302,13 +289,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       return this.#operationBudget.admit(
         (retain, release) => {
           this.#assertNoActiveTransaction();
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
           return this.#serialize(
             () =>
               runQueryPlan(
@@ -332,9 +313,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       return this.#operationBudget.admit(
         (retain, release) => {
           this.#assertNoActiveTransaction();
-          const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-            structuredSimpleQuery(sql),
-          );
+          const input = structuredSimpleQuery(sql, retain);
           const stableOptions = snapshotReadOptions(options);
           return this.#serialize(
             () =>
@@ -354,11 +333,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       return this.#operationBudget.admit(
         (retain, release) => {
           this.#assertNoActiveTransaction();
-          const input = this.#operationBudget.snapshotEncodedInput(
-            retain,
-            sql.length * 3 + 21 + parameterTypeOids.length * 4,
-            () => describeQuery(sql, [...parameterTypeOids]),
-          );
+          const input = describeQuery(sql, parameterTypeOids, retain);
           return this.#serialize(
             () => this.#runOrdinaryExchangeUnlocked(input, parseDescribeResponse),
             release,
@@ -518,21 +493,21 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
       this.#activeTransaction = true;
       let operation: Promise<T>;
       try {
-        const enter = (releaseBegin?: () => void) =>
+        const enter = (releaseBegin: () => void) =>
           this.#serialize(async () => {
             const transaction = new OliphauntTransactionHandle(
               (input, parse) => this.#runKnownExchangeUnlocked(input, parse, true),
               () => this.#rollbackControlUnlocked(),
               (cause) => this.#poison(cause),
               (predecessor, body, release) => this.#admit(predecessor, body, release),
-              this.#operationBudget.configured ? this.#operationBudget : undefined,
+              this.#operationBudget,
             );
             try {
               try {
                 await this.#beginControlUnlocked();
               } finally {
                 // The transaction lease does not consume an ordinary operation slot.
-                releaseBegin?.();
+                releaseBegin();
               }
               this.#deadline = undefined;
 
@@ -592,15 +567,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
               transaction.expire();
             }
           });
-        operation = !this.#operationBudget.configured
-          ? enter()
-          : this.#operationBudget.admit(
-              (retain, release) => {
-                retain(TRANSACTION_BEGIN_REQUEST_BYTES);
-                return enter(release);
-              },
-              () => this.#operationTail,
-            );
+        operation = this.#operationBudget.admitBegin(enter, () => this.#operationTail);
       } catch (error) {
         this.#activeTransaction = false;
         throw error;
@@ -719,11 +686,7 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
   }
 
   #serialize<T>(body: () => T | Promise<T>, release?: () => void): Promise<T> {
-    const operation = this.#admit(
-      this.#operationTail,
-      body,
-      this.#operationBudget.configured ? release : undefined,
-    );
+    const operation = this.#admit(this.#operationTail, body, release);
     this.#operationTail = Promise.allSettled([this.#operationTail, operation]).then(
       () => undefined,
     );
@@ -996,7 +959,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
       body: () => T | Promise<T>,
       release?: () => void,
     ) => Promise<T>,
-    operationBudget = new OperationBudget(),
+    operationBudget: OperationBudget,
   ) {
     this.#operationBudget = operationBudget;
     this.#exchange = exchange;
@@ -1022,13 +985,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
       return this.#operationBudget.admit(
         (retain, release) => {
           assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
           return this.#enqueue(
             () =>
               runQueryPlan(
@@ -1054,13 +1011,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
         (retain, release) => {
           assertNoTransactionChain(sql);
           const stableOptions = snapshotQueryOptions(options);
-          const plan = planQuery(
-            sql,
-            parameters,
-            stableOptions,
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, stableOptions, retain);
           return this.#enqueue(async () => {
             const raw = await runQueryPlan(
               (input, parse) => this.#runTransactionExchange(input, parse),
@@ -1084,13 +1035,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
       return this.#operationBudget.admit(
         (retain, release) => {
           assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
           return this.#enqueue(
             () =>
               runQueryPlan(
@@ -1114,9 +1059,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
       return this.#operationBudget.admit(
         (retain, release) => {
           assertNoTransactionChain(sql);
-          const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-            structuredSimpleQuery(sql),
-          );
+          const input = structuredSimpleQuery(sql, retain);
           const stableOptions = snapshotReadOptions(options);
           return this.#enqueue(
             () =>
@@ -1135,11 +1078,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     return promiseFromSynchronousCall(() => {
       return this.#operationBudget.admit(
         (retain, release) => {
-          const input = this.#operationBudget.snapshotEncodedInput(
-            retain,
-            sql.length * 3 + 21 + parameterTypeOids.length * 4,
-            () => describeQuery(sql, [...parameterTypeOids]),
-          );
+          const input = describeQuery(sql, parameterTypeOids, retain);
           return this.#enqueue(
             () => this.#runTransactionExchange(input, parseDescribeResponse),
             release,
@@ -1196,11 +1135,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
   }
 
   #enqueueAdmitted<T>(body: () => T | Promise<T>, release?: () => void): Promise<T> {
-    const operation = this.#admit(
-      this.#tail,
-      body,
-      this.#operationBudget.configured ? release : undefined,
-    );
+    const operation = this.#admit(this.#tail, body, release);
     void operation.catch((error: unknown) => {
       this.#firstFailure ??= asError(error);
     });

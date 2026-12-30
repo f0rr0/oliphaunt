@@ -1,3 +1,4 @@
+export { OperationQueueFullError } from '@oliphaunt/ts-query/internal/operation-budget';
 export {
   array,
   binary,

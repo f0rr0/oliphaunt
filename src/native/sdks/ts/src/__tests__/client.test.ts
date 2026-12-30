@@ -1100,6 +1100,14 @@ test.each([
     }
     for (const request of requests.slice(1)) accepted.push(database.execProtocolRaw(request));
     await started.promise;
+    await assert.rejects(
+      database.transaction(() => {}),
+      {
+        name: 'OperationQueueFullError',
+        code: 'OLIPHAUNT_QUEUE_FULL',
+        execution: 'not-started',
+      },
+    );
     for (const request of requests) request.fill(0xff);
     let inspected = false;
     await assert.rejects(

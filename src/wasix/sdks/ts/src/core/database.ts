@@ -1,7 +1,6 @@
 import { physicalArchiveOptions, type ArchiveLimits } from '../resources/archive-limits.js';
 import {
   OperationBudget,
-  TRANSACTION_BEGIN_REQUEST_BYTES,
   type AdmissionLimits,
   snapshotProtocolInput,
 } from '@oliphaunt/ts-query/internal/operation-budget';
@@ -290,20 +289,11 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const plan = planQuery(
-          sql,
-          parameters,
-          snapshotParameterOptions(options),
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.#serialize(() => this.#runDatabasePlanUnlocked(plan, parseCommandResponse));
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+      return this.#serialize(() => this.#runDatabasePlanUnlocked(plan, parseCommandResponse));
+    });
   }
 
   async query<Row = never, const Options extends QueryOptions = {}>(
@@ -311,25 +301,16 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const stableOptions = snapshotQueryOptions(options);
-        const plan = planQuery(
-          sql,
-          parameters,
-          stableOptions,
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.#serialize(() =>
-          this.#runDatabasePlanUnlocked(plan, (response) =>
-            decodeQueryResult<Row, Options>(parseQueryRawResponse(response), stableOptions),
-          ),
-        );
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const stableOptions = snapshotQueryOptions(options);
+      const plan = planQuery(sql, parameters, stableOptions, retain);
+      return this.#serialize(() =>
+        this.#runDatabasePlanUnlocked(plan, (response) =>
+          decodeQueryResult<Row, Options>(parseQueryRawResponse(response), stableOptions),
+        ),
+      );
+    });
   }
 
   async queryRaw(
@@ -337,135 +318,100 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const plan = planQuery(
-          sql,
-          parameters,
-          snapshotParameterOptions(options),
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.#serialize(() => this.#runDatabasePlanUnlocked(plan, parseQueryRawResponse));
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+      return this.#serialize(() => this.#runDatabasePlanUnlocked(plan, parseQueryRawResponse));
+    });
   }
 
   async exec<Row = never, const Options extends QueryReadOptions = {}>(
     sql: string,
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-          structuredSimpleQuery(sql),
-        );
-        const stableOptions = snapshotReadOptions(options);
-        return this.#serialize(() =>
-          this.#runDatabaseStructuredUnlocked(input, (response) =>
-            parseExecResponse<Row, Options>(response, stableOptions),
-          ),
-        );
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const input = structuredSimpleQuery(sql, retain);
+      const stableOptions = snapshotReadOptions(options);
+      return this.#serialize(() =>
+        this.#runDatabaseStructuredUnlocked(input, (response) =>
+          parseExecResponse<Row, Options>(response, stableOptions),
+        ),
+      );
+    });
   }
 
   async describe(
     sql: string,
     parameterTypeOids: ReadonlyArray<number> = [],
   ): Promise<DescribeResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const input = this.#operationBudget.snapshotEncodedInput(
-          retain,
-          sql.length * 3 + 21 + parameterTypeOids.length * 4,
-          () => describeQuery(sql, [...parameterTypeOids]),
-        );
-        return this.#serialize(() =>
-          this.#runDatabaseStructuredUnlocked(input, parseDescribeResponse),
-        );
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const input = describeQuery(sql, parameterTypeOids, retain);
+      return this.#serialize(() =>
+        this.#runDatabaseStructuredUnlocked(input, parseDescribeResponse),
+      );
+    });
   }
 
   async execProtocolRaw(input: BinaryInput): Promise<Uint8Array> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        return this.#execOwned(snapshotProtocolInput(input, retain));
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      return this.#execOwned(snapshotProtocolInput(input, retain));
+    });
   }
 
   async execProtocolRawStream(input: BinaryInput, onChunk: ProtocolChunkCallback): Promise<void> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        const consumer = this.#protocolChunkConsumer(onChunk);
-        const bytes = snapshotProtocolInput(input, retain);
-        return this.#serialize(async () => {
-          this.#assertHealthy();
-          if (this.#session.execStream === undefined) {
-            let response: Uint8Array;
-            try {
-              response = await this.#session.exec(bytes, 'sync');
-            } catch (error) {
-              this.#recordUnknownExchange(
-                error,
-                'streaming PostgreSQL transport outcome is unknown',
-              );
-              throw error;
-            }
-            for (
-              let offset = 0;
-              offset < response.length;
-              offset += WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES
-            ) {
-              consumer.callback(
-                response.slice(offset, offset + WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES),
-              );
-            }
-            return;
-          }
-
-          let outcome: WasixProtocolStreamOutcome;
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      const consumer = this.#protocolChunkConsumer(onChunk);
+      const bytes = snapshotProtocolInput(input, retain);
+      return this.#serialize(async () => {
+        this.#assertHealthy();
+        if (this.#session.execStream === undefined) {
+          let response: Uint8Array;
           try {
-            outcome = await this.#session.execStream(bytes, consumer.callback, 'sync');
+            response = await this.#session.exec(bytes, 'sync');
           } catch (error) {
             this.#recordUnknownExchange(error, 'streaming PostgreSQL transport outcome is unknown');
             throw error;
           }
-          this.#resolveProtocolStreamOutcome(outcome, consumer.failure);
-        });
-      },
-      () => this.#tail,
-    );
+          for (
+            let offset = 0;
+            offset < response.length;
+            offset += WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES
+          ) {
+            consumer.callback(response.slice(offset, offset + WASIX_PROTOCOL_CALLBACK_CHUNK_BYTES));
+          }
+          return;
+        }
+
+        let outcome: WasixProtocolStreamOutcome;
+        try {
+          outcome = await this.#session.execStream(bytes, consumer.callback, 'sync');
+        } catch (error) {
+          this.#recordUnknownExchange(error, 'streaming PostgreSQL transport outcome is unknown');
+          throw error;
+        }
+        this.#resolveProtocolStreamOutcome(outcome, consumer.failure);
+      });
+    });
   }
 
   async backup(options?: import('./types.js').BackupOptions): Promise<Uint8Array> {
     const limits = physicalArchiveOptions(options);
-    return this.#operationBudget.admit(
-      () => {
-        this.#assertAvailable();
-        return this.#serialize(async () => {
-          this.#assertHealthy();
-          if (this.#session.backup === undefined) {
-            throw new Error('this WASIX execution session does not support physical backup');
-          }
-          const bytes = await this.#session.backup(limits);
-          await this.#syncPersistence('operation');
-          return bytes;
-        });
-      },
-      () => this.#tail,
-    );
+    return this.#operationBudget.admit(() => {
+      this.#assertAvailable();
+      return this.#serialize(async () => {
+        this.#assertHealthy();
+        if (this.#session.backup === undefined) {
+          throw new Error('this WASIX execution session does not support physical backup');
+        }
+        const bytes = await this.#session.backup(limits);
+        await this.#syncPersistence('operation');
+        return bytes;
+      });
+    });
   }
 
   /** @internal Optional tools share query admission through their complete cleanup. */
@@ -476,15 +422,10 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
       retain: (bytes: number) => void,
     ) => Promise<WasixToolProcessResult>,
   ): Promise<WasixToolProcessResult> {
-    let completion!: Promise<WasixToolProcessResult>;
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.#assertAvailable();
-        completion = run(snapshotWasixToolProcessOptions(input, retain), retain);
-        return completion;
-      },
-      () => completion,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.#assertAvailable();
+      return run(snapshotWasixToolProcessOptions(input, retain), retain);
+    });
   }
 
   /** @internal Run pg_dump in the database-owning execution realm without another transport. */
@@ -836,7 +777,7 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
     transactionPinnedTargets.add(this);
     let attempt: Promise<T>;
     try {
-      const enter = (releaseBegin?: () => void) =>
+      const enter = (releaseBegin: () => void) =>
         this.#serialize(async () => {
           // A close may cancel this transaction while it is still queued behind
           // an unstarted protocol reservation. Once execution enters PostgreSQL,
@@ -847,7 +788,7 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
             (plan, decode) => this.#runTransactionPlanUnlocked(plan, decode),
             (input, decode) => this.#runTransactionStructuredUnlocked(input, decode),
             () => this.#executeTransactionControlUnlocked('ROLLBACK').then(() => undefined),
-            this.#operationBudget.configured ? this.#operationBudget : undefined,
+            this.#operationBudget,
           );
           try {
             try {
@@ -870,7 +811,7 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
               throw error;
             } finally {
               // The transaction lease does not consume an ordinary operation slot.
-              releaseBegin?.();
+              releaseBegin();
             }
 
             let result: T;
@@ -964,15 +905,7 @@ export class WasixDatabaseImpl implements OliphauntDatabase {
             this.#transactionRunning = false;
           }
         });
-      attempt = !this.#operationBudget.configured
-        ? enter()
-        : this.#operationBudget.admit(
-            (retain, release) => {
-              retain(TRANSACTION_BEGIN_REQUEST_BYTES);
-              return enter(release);
-            },
-            () => this.#tail,
-          );
+      attempt = this.#operationBudget.admitBegin(enter);
     } catch (error) {
       this.#activeTransaction = false;
       transactionPinnedTargets.delete(this);
@@ -1355,7 +1288,7 @@ class WasixTransactionImpl implements OliphauntTransaction {
       decode: (response: Uint8Array) => Result,
     ) => Promise<Result>,
     rollbackControl: () => Promise<void>,
-    operationBudget = new OperationBudget(),
+    operationBudget: OperationBudget,
   ) {
     this.#operationBudget = operationBudget;
     this.#runPlan = runPlan;
@@ -1385,20 +1318,11 @@ class WasixTransactionImpl implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
     return this.#publicPromise(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
-          return this.#enqueue(() => this.#runPlan(plan, parseCommandResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+        return this.#enqueue(() => this.#runPlan(plan, parseCommandResponse));
+      });
     });
   }
 
@@ -1408,26 +1332,17 @@ class WasixTransactionImpl implements OliphauntTransaction {
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
     return this.#publicPromise(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const stableOptions = snapshotQueryOptions(options);
-          const plan = planQuery(
-            sql,
-            parameters,
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const stableOptions = snapshotQueryOptions(options);
+        const plan = planQuery(sql, parameters, stableOptions, retain);
+        return this.#enqueue(async () =>
+          decodeQueryResult<Row, Options>(
+            await this.#runPlan(plan, parseQueryRawResponse),
             stableOptions,
-            retain,
-            this.#operationBudget.configured,
-          );
-          return this.#enqueue(async () =>
-            decodeQueryResult<Row, Options>(
-              await this.#runPlan(plan, parseQueryRawResponse),
-              stableOptions,
-            ),
-          );
-        },
-        () => this.#tail,
-      );
+          ),
+        );
+      });
     });
   }
 
@@ -1437,20 +1352,11 @@ class WasixTransactionImpl implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
     return this.#publicPromise(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
-          return this.#enqueue(() => this.#runPlan(plan, parseQueryRawResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+        return this.#enqueue(() => this.#runPlan(plan, parseQueryRawResponse));
+      });
     });
   }
 
@@ -1459,37 +1365,25 @@ class WasixTransactionImpl implements OliphauntTransaction {
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
     return this.#publicPromise(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-            structuredSimpleQuery(sql),
-          );
-          const stableOptions = snapshotReadOptions(options);
-          return this.#enqueue(() =>
-            this.#runStructured(input, (response) =>
-              parseExecResponse<Row, Options>(response, stableOptions),
-            ),
-          );
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const input = structuredSimpleQuery(sql, retain);
+        const stableOptions = snapshotReadOptions(options);
+        return this.#enqueue(() =>
+          this.#runStructured(input, (response) =>
+            parseExecResponse<Row, Options>(response, stableOptions),
+          ),
+        );
+      });
     });
   }
 
   describe(sql: string, parameterTypeOids: ReadonlyArray<number> = []): Promise<DescribeResult> {
     return this.#publicPromise(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          const input = this.#operationBudget.snapshotEncodedInput(
-            retain,
-            sql.length * 3 + 21 + parameterTypeOids.length * 4,
-            () => describeQuery(sql, [...parameterTypeOids]),
-          );
-          return this.#enqueue(() => this.#runStructured(input, parseDescribeResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        const input = describeQuery(sql, parameterTypeOids, retain);
+        return this.#enqueue(() => this.#runStructured(input, parseDescribeResponse));
+      });
     });
   }
 

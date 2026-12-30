@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
 import {
   OperationBudget,
+  OperationQueueFullError,
   normalizeAdmissionLimits,
   snapshotProtocolInput,
 } from '../src/operation-budget.js';
-import { binary, planQuery } from '../src/query.js';
+import { binary, describeQuery, planQuery, structuredSimpleQuery, text } from '../src/query.js';
 
 function latch() {
   let resolve!: () => void;
@@ -69,7 +70,7 @@ test('byte admission includes inferred parameter snapshots and rejects before an
     bytes += count;
   });
   expect(plan.kind).toBe('describe');
-  expect(bytes).toBe(8 + 1024 + plan.input.byteLength);
+  expect(bytes).toBe('SELECT $1'.length * 2 + 8 + 1024 + plan.input.byteLength);
 });
 
 test('nested numeric arrays reserve slots before reading values and run alone above the watermark', async () => {
@@ -90,7 +91,7 @@ test('nested numeric arrays reserve slots before reading values and run alone ab
   const query = () =>
     budget.admit(
       (retain) => {
-        planQuery('SELECT $1::int[][]', [[values]], {}, retain, true);
+        planQuery('SELECT $1::int[][]', [[values]], {}, retain);
         return Promise.resolve();
       },
       () => Promise.resolve(),
@@ -199,7 +200,7 @@ test('a configured watermark permits an oversized operation only alone, includin
   );
 });
 
-test('explicit byte admission precedes packet encoding and failed preparation releases once', async () => {
+test('byte admission precedes packet encoding and failed preparation releases once', async () => {
   const budget = new OperationBudget({ maxPendingOperations: 3, highWaterMarkBytes: 8 });
   const owner = latch();
   budget.admit(
@@ -209,20 +210,24 @@ test('explicit byte admission precedes packet encoding and failed preparation re
     },
     () => owner.promise,
   );
-  let encoded = false;
+  let read = false;
+  const oids = [23];
+  Object.defineProperty(oids, 0, {
+    get() {
+      read = true;
+      return 23;
+    },
+  });
   expect(() =>
     budget.admit(
       (retain) => {
-        budget.snapshotEncodedInput(retain, 2, () => {
-          encoded = true;
-          return Uint8Array.of(1, 2);
-        });
+        describeQuery('SELECT $1', oids, retain);
         return owner.promise;
       },
       () => owner.promise,
     ),
-  ).toThrow(/queue is full/);
-  expect(encoded).toBe(false);
+  ).toThrow(OperationQueueFullError);
+  expect(read).toBe(false);
   // A failed reservation did not consume another slot or byte.
   budget.admit(
     (retain) => {
@@ -239,21 +244,92 @@ test('explicit byte admission precedes packet encoding and failed preparation re
   );
 });
 
+test('raw inputs and OIDs copy exactly the reserved indices, independent of iteration', () => {
+  const input = [23];
+  Object.defineProperty(input, '0', {
+    get() {
+      input.push(24);
+      return 23;
+    },
+  });
+  let charge = 0;
+  expect(
+    snapshotProtocolInput(input, (bytes) => {
+      charge += bytes;
+    }),
+  ).toEqual(Uint8Array.of(23));
+  expect(charge).toBe(1);
+  const altered = [23];
+  Object.defineProperty(altered, Symbol.iterator, { value: () => [99, 100][Symbol.iterator]() });
+  expect(snapshotProtocolInput(altered)).toEqual(Uint8Array.of(23));
+  expect(describeQuery('select $1', altered)).toEqual(describeQuery('select $1', [23]));
+});
+
+test('a later reservation cannot revoke an earlier inferred operation at Bind', async () => {
+  const budget = new OperationBudget({ maxPendingOperations: 3, highWaterMarkBytes: 2048 });
+  const owner = latch();
+  const first = budget.admit(
+    (retain) => {
+      const plan = planQuery(
+        'insert into x values (cardinality($1::int[]))',
+        [Array(180).fill(1)],
+        {},
+        retain,
+      );
+      if (plan.kind !== 'describe') throw new Error('expected type inference');
+      return owner.promise.then(() => plan.bind([1007]));
+    },
+    () => owner.promise,
+  );
+  const second = budget.admit(
+    (retain) => {
+      const plan = planQuery('insert into x values (2)', [], {}, retain);
+      return owner.promise.then(() => plan.input);
+    },
+    () => owner.promise,
+  );
+  owner.resolve();
+  expect((await first).length).toBeGreaterThan(0);
+  expect((await second).length).toBeGreaterThan(0);
+});
+
+test('queued complete packets replace their preparation allowance and use exact UTF-8 lengths', async () => {
+  const sql = 'select $1 /* ascii é 漢 😀 \ud800 */';
+  const parameters = [text('κόσμος', 25)];
+  const size = planQuery(sql, parameters).input.length;
+  const other = structuredSimpleQuery(sql).length;
+  const budget = new OperationBudget({ maxPendingOperations: 3, highWaterMarkBytes: size + other });
+  const owner = latch();
+  const first = budget.admit(
+    (retain) => {
+      planQuery(sql, parameters, {}, retain);
+      return owner.promise;
+    },
+    () => owner.promise,
+  );
+  const second = budget.admit(
+    (retain) => {
+      structuredSimpleQuery(sql, retain);
+      return owner.promise;
+    },
+    () => owner.promise,
+  );
+  expect(() =>
+    budget.admit(
+      () => owner.promise,
+      () => owner.promise,
+    ),
+  ).toThrow(OperationQueueFullError);
+  owner.resolve();
+  await Promise.all([first, second]);
+});
+
 test('explicit admission releases before a sequential caller continues on success or owner error', async () => {
   const budget = new OperationBudget({ maxPendingOperations: 1, highWaterMarkBytes: 8 });
   for (const fail of [false, true, false]) {
-    let tail!: Promise<unknown>;
-    const operation = budget.admit(
-      () => {
-        const result = fail ? Promise.reject(new Error('owner failed')) : Promise.resolve();
-        tail = result.then(
-          () => undefined,
-          () => undefined,
-        );
-        return result;
-      },
-      () => tail,
-    );
+    const result = fail ? Promise.reject(new Error('owner failed')) : Promise.resolve();
+    const operation = budget.admit(() => result);
+    expect(operation).toBe(result);
     if (fail) await expect(operation).rejects.toThrow('owner failed');
     else await operation;
   }

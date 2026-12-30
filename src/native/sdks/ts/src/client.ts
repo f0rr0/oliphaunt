@@ -1,7 +1,6 @@
 import { normalizeRuntimeTimeouts } from '@oliphaunt/ts-query/internal/resource-options';
 import {
   OperationBudget,
-  TRANSACTION_BEGIN_REQUEST_BYTES,
   normalizeAdmissionLimits,
   type AdmissionLimits,
   snapshotProtocolInput,
@@ -168,22 +167,13 @@ class OliphauntDatabaseBase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const plan = planQuery(
-          sql,
-          parameters,
-          snapshotParameterOptions(options),
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.withSessionOperation(() =>
-          this.#runPlannedUnlocked(plan, 'database', parseCommandResponse),
-        );
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+      return this.withSessionOperation(() =>
+        this.#runPlannedUnlocked(plan, 'database', parseCommandResponse),
+      );
+    });
   }
 
   async query<Row = never, const Options extends QueryOptions = {}>(
@@ -191,26 +181,17 @@ class OliphauntDatabaseBase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const stableOptions = snapshotQueryOptions(options);
-        const plan = planQuery(
-          sql,
-          parameters,
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const stableOptions = snapshotQueryOptions(options);
+      const plan = planQuery(sql, parameters, stableOptions, retain);
+      return this.withSessionOperation(async () =>
+        decodeQueryResult<Row, Options>(
+          await this.#runPlannedUnlocked(plan, 'database', parseQueryRawResponse),
           stableOptions,
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.withSessionOperation(async () =>
-          decodeQueryResult<Row, Options>(
-            await this.#runPlannedUnlocked(plan, 'database', parseQueryRawResponse),
-            stableOptions,
-          ),
-        );
-      },
-      () => this.#operationTail,
-    );
+        ),
+      );
+    });
   }
 
   async queryRaw(
@@ -218,95 +199,68 @@ class OliphauntDatabaseBase {
     parameters: ReadonlyArray<QueryParam> = [],
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const plan = planQuery(
-          sql,
-          parameters,
-          snapshotParameterOptions(options),
-          retain,
-          this.#operationBudget.configured,
-        );
-        return this.withSessionOperation(() =>
-          this.#runPlannedUnlocked(plan, 'database', parseQueryRawResponse),
-        );
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+      return this.withSessionOperation(() =>
+        this.#runPlannedUnlocked(plan, 'database', parseQueryRawResponse),
+      );
+    });
   }
 
   async exec<Row = never, const Options extends QueryReadOptions = {}>(
     sql: string,
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-          structuredSimpleQuery(sql),
-        );
-        const stableOptions = snapshotReadOptions(options);
-        return this.withSessionOperation(() =>
-          this.#runStructuredUnlocked(input, 'database', (response) =>
-            parseExecResponse<Row, Options>(response, stableOptions),
-          ),
-        );
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const input = structuredSimpleQuery(sql, retain);
+      const stableOptions = snapshotReadOptions(options);
+      return this.withSessionOperation(() =>
+        this.#runStructuredUnlocked(input, 'database', (response) =>
+          parseExecResponse<Row, Options>(response, stableOptions),
+        ),
+      );
+    });
   }
 
   async describe(
     sql: string,
     parameterTypeOids: ReadonlyArray<number> = [],
   ): Promise<DescribeResult> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const input = this.#operationBudget.snapshotEncodedInput(
-          retain,
-          sql.length * 3 + 21 + parameterTypeOids.length * 4,
-          () => describeQuery(sql, [...parameterTypeOids]),
-        );
-        return this.withSessionOperation(() =>
-          this.#runStructuredUnlocked(input, 'database', parseDescribeResponse),
-        );
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const input = describeQuery(sql, parameterTypeOids, retain);
+      return this.withSessionOperation(() =>
+        this.#runStructuredUnlocked(input, 'database', parseDescribeResponse),
+      );
+    });
   }
 
   async execProtocolRaw(input: BinaryInput): Promise<Uint8Array> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const bytes = snapshotProtocolInput(input, retain);
-        return this.withSessionOperation(() => this.#runRawProtocolUnlocked(bytes));
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const bytes = snapshotProtocolInput(input, retain);
+      return this.withSessionOperation(() => this.#runRawProtocolUnlocked(bytes));
+    });
   }
 
   async execProtocolRawStream(input: BinaryInput, onChunk: ProtocolChunkCallback): Promise<void> {
-    return this.#operationBudget.admit(
-      (retain) => {
-        this.assertNoActiveTransaction();
-        const consumer = synchronousProtocolChunkConsumer(
-          onChunk,
-          () => {
-            this.#assertNoStreamCallbackReentry();
-            this.#streamCallbackActive = true;
-          },
-          () => {
-            this.#streamCallbackActive = false;
-          },
-        );
-        const bytes = snapshotProtocolInput(input, retain);
-        return this.withSessionOperation(() => this.#execProtocolStreamUnlocked(bytes, consumer));
-      },
-      () => this.#operationTail,
-    );
+    return this.#operationBudget.admit((retain) => {
+      this.assertNoActiveTransaction();
+      const consumer = synchronousProtocolChunkConsumer(
+        onChunk,
+        () => {
+          this.#assertNoStreamCallbackReentry();
+          this.#streamCallbackActive = true;
+        },
+        () => {
+          this.#streamCallbackActive = false;
+        },
+      );
+      const bytes = snapshotProtocolInput(input, retain);
+      return this.withSessionOperation(() => this.#execProtocolStreamUnlocked(bytes, consumer));
+    });
   }
 
   cancel(): Promise<void> {
@@ -338,20 +292,20 @@ class OliphauntDatabaseBase {
     this.#activeTransaction = true;
     let attempt: Promise<T>;
     try {
-      const enter = (releaseBegin?: () => void) =>
+      const enter = (releaseBegin: () => void) =>
         this.withSessionOperation(async () => {
           const transaction = new OliphauntTransactionHandle(
             (plan, decode) => this.#runPlannedUnlocked(plan, 'transaction', decode),
             (input, decode) => this.#runStructuredUnlocked(input, 'transaction', decode),
             () => this.#executeTransactionControlUnlocked('ROLLBACK').then(() => undefined),
-            this.#operationBudget.configured ? this.#operationBudget : undefined,
+            this.#operationBudget,
           );
           try {
             try {
               await this.#executeTransactionControlUnlocked('BEGIN');
             } finally {
               // The transaction lease does not consume an ordinary operation slot.
-              releaseBegin?.();
+              releaseBegin();
             }
 
             let result: T;
@@ -411,15 +365,7 @@ class OliphauntDatabaseBase {
             transaction.deactivate();
           }
         });
-      attempt = !this.#operationBudget.configured
-        ? enter()
-        : this.#operationBudget.admit(
-            (retain, release) => {
-              retain(TRANSACTION_BEGIN_REQUEST_BYTES);
-              return enter(release);
-            },
-            () => this.#operationTail,
-          );
+      attempt = this.#operationBudget.admitBegin(enter);
     } catch (error) {
       this.#activeTransaction = false;
       throw error;
@@ -723,7 +669,7 @@ class OliphauntDatabaseBase {
   protected admitOperation<T>(
     prepare: (retain: (bytes: number) => void) => Promise<T>,
   ): Promise<T> {
-    return this.#operationBudget.admit(prepare, () => this.#operationTail);
+    return this.#operationBudget.admit(prepare);
   }
 
   protected withSessionOperation<T>(body: () => T | Promise<T>): Promise<T> {
@@ -841,7 +787,7 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
       decode: (response: Uint8Array) => Result,
     ) => Promise<Result>,
     rollbackControl: () => Promise<void>,
-    operationBudget = new OperationBudget(),
+    operationBudget: OperationBudget,
   ) {
     this.#operationBudget = operationBudget;
     this.#runPlan = runPlan;
@@ -871,20 +817,11 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
     return promiseFromSynchronousCall(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
-          return this.#enqueue(() => this.#runPlan(plan, parseCommandResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+        return this.#enqueue(() => this.#runPlan(plan, parseCommandResponse));
+      });
     });
   }
 
@@ -894,26 +831,17 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
     return promiseFromSynchronousCall(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const stableOptions = snapshotQueryOptions(options);
-          const plan = planQuery(
-            sql,
-            parameters,
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const stableOptions = snapshotQueryOptions(options);
+        const plan = planQuery(sql, parameters, stableOptions, retain);
+        return this.#enqueue(async () => {
+          return decodeQueryResult<Row, Options>(
+            await this.#runPlan(plan, parseQueryRawResponse),
             stableOptions,
-            retain,
-            this.#operationBudget.configured,
           );
-          return this.#enqueue(async () => {
-            return decodeQueryResult<Row, Options>(
-              await this.#runPlan(plan, parseQueryRawResponse),
-              stableOptions,
-            );
-          });
-        },
-        () => this.#tail,
-      );
+        });
+      });
     });
   }
 
@@ -923,20 +851,11 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
     return promiseFromSynchronousCall(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const plan = planQuery(
-            sql,
-            parameters,
-            snapshotParameterOptions(options),
-            retain,
-            this.#operationBudget.configured,
-          );
-          return this.#enqueue(() => this.#runPlan(plan, parseQueryRawResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+        return this.#enqueue(() => this.#runPlan(plan, parseQueryRawResponse));
+      });
     });
   }
 
@@ -945,37 +864,25 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
     return promiseFromSynchronousCall(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          assertNoTransactionChain(sql);
-          const input = this.#operationBudget.snapshotEncodedInput(retain, sql.length * 3 + 6, () =>
-            structuredSimpleQuery(sql),
-          );
-          const stableOptions = snapshotReadOptions(options);
-          return this.#enqueue(() =>
-            this.#runStructured(input, (response) =>
-              parseExecResponse<Row, Options>(response, stableOptions),
-            ),
-          );
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        assertNoTransactionChain(sql);
+        const input = structuredSimpleQuery(sql, retain);
+        const stableOptions = snapshotReadOptions(options);
+        return this.#enqueue(() =>
+          this.#runStructured(input, (response) =>
+            parseExecResponse<Row, Options>(response, stableOptions),
+          ),
+        );
+      });
     });
   }
 
   describe(sql: string, parameterTypeOids: ReadonlyArray<number> = []): Promise<DescribeResult> {
     return promiseFromSynchronousCall(() => {
-      return this.#operationBudget.admit(
-        (retain) => {
-          const input = this.#operationBudget.snapshotEncodedInput(
-            retain,
-            sql.length * 3 + 21 + parameterTypeOids.length * 4,
-            () => describeQuery(sql, [...parameterTypeOids]),
-          );
-          return this.#enqueue(() => this.#runStructured(input, parseDescribeResponse));
-        },
-        () => this.#tail,
-      );
+      return this.#operationBudget.admit((retain) => {
+        const input = describeQuery(sql, parameterTypeOids, retain);
+        return this.#enqueue(() => this.#runStructured(input, parseDescribeResponse));
+      });
     });
   }
 

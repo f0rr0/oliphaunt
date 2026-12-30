@@ -390,6 +390,14 @@ async function testBoundedPublicBurst(capacity?: number): Promise<void> {
   const requests = Array.from({ length: capacity ?? 64 }, (_, index) => Uint8Array.of(0xaa, index));
   const accepted = requests.map((request) => db.execProtocolRaw(request));
   await started.promise;
+  await assert.rejects(
+    db.transaction(() => {}),
+    {
+      name: 'OperationQueueFullError',
+      code: 'OLIPHAUNT_QUEUE_FULL',
+      execution: 'not-started',
+    },
+  );
   for (const request of requests) request.fill(0xff);
   let inspected = false;
   await assert.rejects(
