@@ -15,11 +15,11 @@ use crate::executor::{EngineExecutor, ExecutorStreamOutcome, run_off_thread};
 use crate::protocol::{ProtocolRequest, ProtocolResponse};
 use crate::query::{
     CommandResult, ExecResult, IntoParameter, Parameter, QueryResult, ReadyStatus,
-    StatementDescription, ValueFormat, describe_statement_request, extended_statement_request,
-    parse_exec_response, parse_extended_command_response, parse_extended_query_response,
-    parse_simple_command_response, parse_statement_description, reject_copy_statements,
-    reject_transaction_chain,
+    StatementDescription, ValueFormat, error_from_core, parse_exec_response,
+    parse_extended_command_response, parse_extended_query_response, parse_simple_command_response,
+    parse_statement_description, reject_copy_statements, reject_transaction_chain,
 };
+use crate::query_core::PendingStatement;
 use crate::session::{
     TRANSACTION_ACTIVE, TRANSACTION_FAILED, TRANSACTION_FINISHING, TRANSACTION_RELEASED,
     TRANSACTION_ROLLED_BACK, TransactionGuard,
@@ -50,8 +50,7 @@ pub struct AsyncOliphauntServer {
 #[must_use = "a SQL statement does nothing until execute(), query(), or describe() is awaited"]
 pub struct AsyncSql<'db, 'q> {
     target: SqlTarget<'db>,
-    sql: Cow<'q, str>,
-    params: Vec<Parameter>,
+    input: PendingStatement<'q>,
     result_format: ValueFormat,
 }
 
@@ -110,8 +109,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     fn database(database: &'db AsyncOliphaunt, sql: impl Into<Cow<'q, str>>) -> Self {
         Self {
             target: SqlTarget::Database(database),
-            sql: sql.into(),
-            params: Vec::new(),
+            input: PendingStatement::new(sql),
             result_format: ValueFormat::Text,
         }
     }
@@ -119,21 +117,20 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     fn transaction(transaction: &'db mut AsyncTransaction, sql: impl Into<Cow<'q, str>>) -> Self {
         Self {
             target: SqlTarget::Transaction(transaction),
-            sql: sql.into(),
-            params: Vec::new(),
+            input: PendingStatement::new(sql),
             result_format: ValueFormat::Text,
         }
     }
 
     /// Append one positional PostgreSQL parameter.
     pub fn bind(mut self, value: impl IntoParameter) -> Self {
-        self.params.push(value.into_parameter());
+        self.input.params.push(value.into_parameter());
         self
     }
 
     /// Append an explicitly constructed positional parameter.
     pub fn bind_parameter(mut self, value: Parameter) -> Self {
-        self.params.push(value);
+        self.input.params.push(value);
         self
     }
 
@@ -146,9 +143,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     /// Execute a single statement that must not return rows.
     pub async fn execute(mut self) -> Result<CommandResult> {
         self.reject_transaction_chain()?;
-        let response = self
-            .exchange(extended_statement_request, "execute()")
-            .await?;
+        let response = self.exchange(Some(self.result_format), "execute()").await?;
         let result = parse_extended_command_response(&response)?;
         self.validate_ready(result.ready_status(), "execute()")?;
         Ok(result)
@@ -160,7 +155,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     /// its command tag retained for ORM call sites that cannot classify SQL.
     pub async fn query(mut self) -> Result<QueryResult> {
         self.reject_transaction_chain()?;
-        let response = self.exchange(extended_statement_request, "query()").await?;
+        let response = self.exchange(Some(self.result_format), "query()").await?;
         let result = parse_extended_query_response(&response)?;
         self.validate_ready(result.ready_status(), "query()")?;
         Ok(result)
@@ -168,12 +163,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
 
     /// Parse and describe a statement without executing it.
     pub async fn describe(mut self) -> Result<StatementDescription> {
-        let response = self
-            .exchange(
-                |sql, params, _| describe_statement_request(sql, params),
-                "describe()",
-            )
-            .await?;
+        let response = self.exchange(None, "describe()").await?;
         let description = parse_statement_description(&response)?;
         self.validate_ready(description.ready_status(), "describe()")?;
         Ok(description)
@@ -181,30 +171,26 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
 
     fn reject_transaction_chain(&self) -> Result<()> {
         if matches!(&self.target, SqlTarget::Transaction(_)) {
-            reject_transaction_chain(&self.sql)?;
+            reject_transaction_chain(&self.input.sql)?;
         }
         Ok(())
     }
 
     async fn exchange(
         &mut self,
-        encode: fn(&str, &[Parameter], ValueFormat) -> Result<ProtocolRequest>,
+        result_format: Option<ValueFormat>,
         operation: &str,
     ) -> Result<ProtocolResponse> {
-        // Conservative framing allowance, without allocating a second input
-        // snapshot. The queue accounts the actual encoded request after admission.
-        let bytes = self
-            .params
-            .iter()
-            .fold(
-                self.sql
-                    .len()
-                    .saturating_add(64)
-                    .saturating_add(self.params.len().saturating_mul(32)),
-                |bytes, parameter| bytes.saturating_add(parameter.value().map_or(0, <[u8]>::len)),
-            )
-            .saturating_mul(2);
-        let request = || encode(&self.sql, &self.params, self.result_format);
+        let input = std::mem::take(&mut self.input);
+        let bytes = input
+            .encoding_bytes(result_format)
+            .map_err(error_from_core)?;
+        let request = move || {
+            input
+                .encode(result_format)
+                .map(ProtocolRequest::new)
+                .map_err(error_from_core)
+        };
         match &mut self.target {
             SqlTarget::Database(database) => {
                 database
@@ -289,8 +275,9 @@ impl AsyncOliphaunt {
 
     /// Execute raw PostgreSQL protocol bytes through the owner executor.
     ///
-    /// A runtime failure that returns no complete response poisons the session
-    /// until close because its PostgreSQL boundary is unknown.
+    /// An unknown transport outcome requires closing the session. A broker
+    /// rejection before execution or a local buffering failure after a healthy
+    /// terminal leaves the raw session usable.
     pub async fn exec_protocol_raw(&self, request: impl AsRef<[u8]>) -> Result<Vec<u8>> {
         self.executor
             .exec_protocol_raw(request.as_ref())
@@ -342,9 +329,8 @@ impl AsyncOliphaunt {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.execute().await
     }
 
@@ -363,9 +349,8 @@ impl AsyncOliphaunt {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.query().await
     }
 
@@ -683,9 +668,8 @@ impl AsyncTransaction {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.execute().await
     }
 
@@ -701,9 +685,8 @@ impl AsyncTransaction {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.query().await
     }
 

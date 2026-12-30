@@ -31,6 +31,9 @@ use crate::oliphaunt::query::{
     CommandResult, ExecResult, IntoParameter, Parameter, QueryResult, StatementDescription,
     ValueFormat,
 };
+use crate::oliphaunt::query_core::PendingStatement;
+#[cfg(feature = "tools-execution")]
+use crate::oliphaunt::tools::tool_destination;
 use crate::{
     DatabaseStorage, Error, RawStreamCallbackOutput, RawStreamError, RawStreamResult, Result,
     TransactionError, TransactionResult,
@@ -1561,9 +1564,8 @@ impl AsyncOliphaunt {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.execute().await
     }
 
@@ -1583,9 +1585,8 @@ impl AsyncOliphaunt {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.query().await
     }
 
@@ -1628,7 +1629,7 @@ impl AsyncOliphaunt {
         C: FnOnce(Result<Vec<u8>>) + Send + 'static,
     {
         self.owner.call_with_completion_bytes(
-            request.len(),
+            request.capacity(),
             None,
             move |database| database.exec_protocol_raw(request),
             completion,
@@ -1691,7 +1692,7 @@ impl AsyncOliphaunt {
         let session_unknown_on_owner = Arc::clone(&session_unknown);
 
         self.owner.call_with_completion_bytes(
-            request.len(),
+            request.capacity(),
             None,
             move |database| {
                 let result =
@@ -1815,6 +1816,7 @@ impl AsyncOliphaunt {
     }
 
     /// Publish tool stdout to a new host file after execution and session cleanup.
+    /// Relative paths use the working directory at the first poll, before queueing.
     #[cfg(feature = "tools-execution")]
     pub async fn pg_dump_to_file(
         &self,
@@ -1823,12 +1825,13 @@ impl AsyncOliphaunt {
         diagnostics: Option<Box<dyn std::io::Write + Send>>,
     ) -> Result<crate::oliphaunt::tools::PostgresToolSummary> {
         let options = options.start_startup_budget();
-        let destination = destination.into();
+        let destination =
+            crate::error::public_result(tool_destination("pg_dump", destination.into()))?;
         self.owner
             .call_factory(
                 options
                     .retained_bytes()
-                    .saturating_add(destination.as_os_str().len()),
+                    .saturating_add(destination.capacity()),
                 None,
                 None,
                 || {
@@ -1872,10 +1875,15 @@ impl AsyncOliphaunt {
         C: FnOnce(Result<crate::oliphaunt::tools::PostgresToolSummary>) + Send + 'static,
     {
         let options = options.start_startup_budget();
+        let destination =
+            match crate::error::public_result(tool_destination("pg_dump", destination)) {
+                Ok(destination) => destination,
+                Err(error) => return SharedCompletion::new(completion).complete(Err(error)),
+            };
         self.owner.call_with_completion_bytes(
             options
                 .retained_bytes()
-                .saturating_add(destination.as_os_str().len()),
+                .saturating_add(destination.capacity()),
             None,
             move |database| database.pg_dump_to_file(options, destination, None),
             completion,
@@ -1936,6 +1944,7 @@ impl AsyncOliphaunt {
     }
 
     /// Publish tool stdout to a new host file after execution and session cleanup.
+    /// Relative paths use the working directory at the first poll, before queueing.
     #[cfg(feature = "tools-execution")]
     pub async fn psql_to_file(
         &self,
@@ -1944,12 +1953,13 @@ impl AsyncOliphaunt {
         diagnostics: Option<Box<dyn std::io::Write + Send>>,
     ) -> Result<crate::oliphaunt::tools::PostgresToolSummary> {
         let options = options.start_startup_budget();
-        let destination = destination.into();
+        let destination =
+            crate::error::public_result(tool_destination("psql", destination.into()))?;
         self.owner
             .call_factory(
                 options
                     .retained_bytes()
-                    .saturating_add(destination.as_os_str().len()),
+                    .saturating_add(destination.capacity()),
                 None,
                 None,
                 || {
@@ -1993,10 +2003,14 @@ impl AsyncOliphaunt {
         C: FnOnce(Result<crate::oliphaunt::tools::PostgresToolSummary>) + Send + 'static,
     {
         let options = options.start_startup_budget();
+        let destination = match crate::error::public_result(tool_destination("psql", destination)) {
+            Ok(destination) => destination,
+            Err(error) => return SharedCompletion::new(completion).complete(Err(error)),
+        };
         self.owner.call_with_completion_bytes(
             options
                 .retained_bytes()
-                .saturating_add(destination.as_os_str().len()),
+                .saturating_add(destination.capacity()),
             None,
             move |database| database.psql_to_file(options, destination, None),
             completion,
@@ -2228,8 +2242,7 @@ enum SqlOwner<'a> {
 #[must_use = "a SQL statement does nothing until execute(), query(), or describe() is awaited"]
 pub struct AsyncSql<'db, 'q> {
     owner: SqlOwner<'db>,
-    sql: Cow<'q, str>,
-    params: Vec<Parameter>,
+    input: PendingStatement<'q>,
     result_format: ValueFormat,
 }
 
@@ -2237,8 +2250,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     fn database(database: &'db AsyncOliphaunt, sql: impl Into<Cow<'q, str>>) -> Self {
         Self {
             owner: SqlOwner::Database(database),
-            sql: sql.into(),
-            params: Vec::new(),
+            input: PendingStatement::new(sql),
             result_format: ValueFormat::Text,
         }
     }
@@ -2246,21 +2258,20 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
     fn transaction(transaction: &'db mut AsyncTransaction, sql: impl Into<Cow<'q, str>>) -> Self {
         Self {
             owner: SqlOwner::AsyncTransaction(transaction),
-            sql: sql.into(),
-            params: Vec::new(),
+            input: PendingStatement::new(sql),
             result_format: ValueFormat::Text,
         }
     }
 
     /// Append one positional PostgreSQL parameter.
     pub fn bind(mut self, value: impl IntoParameter) -> Self {
-        self.params.push(value.into_parameter());
+        self.input.params.push(value.into_parameter());
         self
     }
 
     /// Append a pre-serialized positional PostgreSQL parameter.
     pub fn bind_parameter(mut self, value: Parameter) -> Self {
-        self.params.push(value);
+        self.input.params.push(value);
         self
     }
 
@@ -2280,14 +2291,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
             + Send
             + 'static,
     {
-        let bytes = self.params.iter().fold(
-            self.sql.len().saturating_add(
-                self.params
-                    .capacity()
-                    .saturating_mul(size_of::<Parameter>()),
-            ),
-            |bytes, parameter| bytes.saturating_add(parameter.value().map_or(0, <[u8]>::len)),
-        );
+        let bytes = self.input.snapshot_bytes();
         let (owner, token, guard) = match self.owner {
             SqlOwner::Database(database) => (&database.owner, None, None),
             SqlOwner::AsyncTransaction(transaction) => {
@@ -2301,8 +2305,7 @@ impl<'db, 'q> AsyncSql<'db, 'q> {
         };
         owner
             .call_factory(bytes, token, guard, || {
-                let sql = self.sql.into_owned();
-                let params = self.params;
+                let (sql, params) = self.input.into_snapshot();
                 let format = self.result_format;
                 move |database: &mut DirectOliphaunt| {
                     if token.is_some() {
@@ -2393,9 +2396,8 @@ impl AsyncTransaction {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.execute().await
     }
 
@@ -2414,9 +2416,8 @@ impl AsyncTransaction {
         I: IntoIterator<Item = P>,
         P: IntoParameter,
     {
-        let statement = params
-            .into_iter()
-            .fold(self.sql(sql), |statement, value| statement.bind(value));
+        let mut statement = self.sql(sql);
+        statement.input.bind_all(params);
         statement.query().await
     }
 
@@ -2773,13 +2774,18 @@ mod close_tests {
         let database = AsyncOliphaunt {
             owner: owner.clone(),
         };
-        let mut query = Box::pin(database.sql("SELECT $1").bind("payload").query());
+        let mut sql = String::with_capacity(2048);
+        sql.push_str("SELECT $1");
+        let mut value = Vec::with_capacity(4096);
+        value.push(7);
+        let retained = sql.capacity() + value.capacity();
+        let mut query = Box::pin(database.sql(sql).bind(value).query());
         assert!(poll_once(query.as_mut()).is_pending());
         assert!(receiver.try_recv().is_err());
         drop(occupied);
         assert!(poll_once(query.as_mut()).is_pending());
         let message = receiver.recv().unwrap();
-        assert!(message._bytes.as_ref().unwrap().num_permits() >= "SELECT $1payload".len());
+        assert!(message._bytes.as_ref().unwrap().num_permits() >= retained);
         assert!(owner.inner.ordinary_bytes.available_permits() < OWNER_QUEUE_BYTES);
         drop(message);
         assert_eq!(
@@ -2787,6 +2793,45 @@ mod close_tests {
             OWNER_QUEUE_BYTES
         );
         assert!(matches!(poll_once(query.as_mut()), Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn raw_completion_charges_transferred_capacity() {
+        let other_thread = thread::spawn(|| thread::current().id()).join().unwrap();
+        let (owner, receiver) = detached_owner(OWNER_QUEUE_CAPACITY, other_thread);
+        let database = AsyncOliphaunt { owner };
+        let mut request = Vec::with_capacity(1024);
+        request.push(1);
+        let retained = request.capacity();
+        database.exec_protocol_raw_with_completion(request, |_| {});
+        let message = receiver.try_recv().unwrap();
+        assert_eq!(message._bytes.as_ref().unwrap().num_permits(), retained);
+    }
+
+    #[cfg(feature = "tools-execution")]
+    #[test]
+    fn queued_tool_files_retain_absolute_destinations() {
+        use crate::oliphaunt::tools::{PgDumpOptions, PsqlOptions};
+
+        let other_thread = thread::spawn(|| thread::current().id()).join().unwrap();
+        let (owner, receiver) = detached_owner(OWNER_QUEUE_CAPACITY, other_thread);
+        let database = AsyncOliphaunt { owner };
+        let name = "relative-output.sql";
+        let absolute = std::path::absolute(name).unwrap();
+        let expected = absolute.as_os_str().len();
+        let dump = PgDumpOptions::new();
+        let bytes = dump.retained_bytes() + expected;
+        let mut future = Box::pin(database.pg_dump_to_file(dump, name, None));
+        assert!(poll_once(future.as_mut()).is_pending());
+        let message = receiver.try_recv().unwrap();
+        assert!(message._bytes.as_ref().unwrap().num_permits() >= bytes);
+        drop(message);
+
+        let psql = PsqlOptions::new();
+        let bytes = psql.retained_bytes() + expected;
+        database.psql_to_file_with_completion(psql, name.into(), |_| {});
+        let message = receiver.try_recv().unwrap();
+        assert!(message._bytes.as_ref().unwrap().num_permits() >= bytes);
     }
 
     #[cfg(feature = "tools-execution")]

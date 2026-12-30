@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{Cursor, Read, Seek, Write};
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -450,9 +450,9 @@ impl PsqlOptions {
     }
 }
 
-fn tool_input_bytes(args: &[String], assets: Option<&ToolAssets>) -> usize {
+fn tool_input_bytes(args: &Vec<String>, assets: Option<&ToolAssets>) -> usize {
     let bytes = args.iter().fold(
-        args.len().saturating_mul(size_of::<String>()),
+        args.capacity().saturating_mul(size_of::<String>()),
         |bytes, arg| bytes.saturating_add(arg.capacity()),
     );
     assets.map_or(bytes, |assets| {
@@ -664,21 +664,38 @@ impl PostgresToolOutput {
     }
 }
 
+fn tool_file_error(tool: &'static str, cause: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(PostgresToolError::from_output(
+        tool,
+        None,
+        Vec::new(),
+        Vec::new(),
+        anyhow::Error::new(cause),
+    ))
+}
+
+// Capture the submitting process's working directory before queueing. The
+// target need not exist and '..' may cross a symlink, so do not canonicalize.
+pub(crate) fn tool_destination(tool: &'static str, destination: PathBuf) -> Result<PathBuf> {
+    if destination.is_absolute() {
+        return Ok(destination);
+    }
+    std::path::absolute(destination).map_err(|cause| tool_file_error(tool, cause))
+}
+
 pub(crate) fn write_tool_file(
     tool: &'static str,
     destination: &Path,
     run: impl FnOnce(std::fs::File) -> Result<PostgresToolSummary>,
 ) -> Result<PostgresToolSummary> {
-    let before_execution = |cause: std::io::Error| {
-        anyhow::Error::new(PostgresToolError::from_output(
-            tool,
-            None,
-            Vec::new(),
-            Vec::new(),
-            anyhow::Error::new(cause),
-        ))
+    let before_execution = |cause| tool_file_error(tool, cause);
+    let absolute;
+    let destination = if destination.is_absolute() {
+        destination
+    } else {
+        absolute = std::path::absolute(destination).map_err(before_execution)?;
+        &absolute
     };
-    let destination = std::path::absolute(destination).map_err(before_execution)?;
     let mut staging = tempfile::Builder::new()
         .prefix(".oliphaunt-tool-")
         .tempfile_in(destination.parent().unwrap_or(Path::new(".")))
@@ -697,7 +714,7 @@ pub(crate) fn write_tool_file(
     };
     staging.flush().map_err(failure)?;
     let staging = staging.into_temp_path();
-    std::fs::hard_link(&staging, &destination).map_err(failure)?;
+    std::fs::hard_link(&staging, destination).map_err(failure)?;
     staging.close().map_err(|cause| {
         failure(std::io::Error::new(
             cause.kind(),
