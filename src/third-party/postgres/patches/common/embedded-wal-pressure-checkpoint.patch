@@ -7,21 +7,29 @@ transaction at the next ReadyForQuery boundary. Clear the request only after
 successful checkpoint completion. Normal postmaster backends retain their
 background-checkpointer path. Native and WASIX share this implementation;
 their respective traffic cops own the idle-boundary call.
-Checkpoint errors release locks, wait state, transient files and hash scans
-left outside resource owners; idle transaction abort cannot release them.
+Use PostgreSQL's checkpointer error cleanup since an idle transaction abort
+releases nothing. A failed automatic native checkpoint is a warning after the
+command completed. Keep the request pending for the next command.
 
 diff --git a/src/backend/access/transam/xlog.c b/src/backend/access/transam/xlog.c
 --- a/src/backend/access/transam/xlog.c
 +++ b/src/backend/access/transam/xlog.c
-@@ -82,6 +82,7 @@
+@@ -82,6 +82,8 @@
  #include "replication/walreceiver.h"
  #include "replication/walsender.h"
++#include "storage/aio_subsys.h"
  #include "storage/bufmgr.h"
 +#include "storage/condition_variable.h"
  #include "storage/fd.h"
  #include "storage/ipc.h"
  #include "storage/large_object.h"
-@@ -95,11 +96,13 @@
+@@ -91,16 +93,19 @@
+ #include "storage/proc.h"
+ #include "storage/procarray.h"
+ #include "storage/reinit.h"
++#include "storage/smgr.h"
+ #include "storage/spin.h"
+ #include "storage/sync.h"
  #include "utils/guc_hooks.h"
  #include "utils/guc_tables.h"
 +#include "utils/hsearch.h"
@@ -35,7 +43,7 @@ diff --git a/src/backend/access/transam/xlog.c b/src/backend/access/transam/xlog
  #include "utils/timestamp.h"
  #include "utils/varlena.h"
  
-@@ -166,6 +167,10 @@
+@@ -166,6 +171,10 @@
   */
  static bool check_wal_consistency_checking_deferred = false;
  
@@ -46,7 +54,7 @@ diff --git a/src/backend/access/transam/xlog.c b/src/backend/access/transam/xlog
  /*
   * GUC support
   */
-@@ -2288,6 +2292,50 @@
+@@ -2288,6 +2297,70 @@
  	return false;
  }
  
@@ -55,7 +63,10 @@ diff --git a/src/backend/access/transam/xlog.c b/src/backend/access/transam/xlog
 +OliphauntPerformDeferredCheckpoint(void)
 +{
 +	ResourceOwner saved_owner = CurrentResourceOwner;
-+	volatile bool completed = false;
++#ifdef OLIPHAUNT_EMBEDDED
++	MemoryContext saved_context = CurrentMemoryContext;
++	ErrorData  *failure = NULL;
++#endif
 +
 +	if (!oliphaunt_checkpoint_deferred)
 +		return;
@@ -67,37 +78,54 @@ diff --git a/src/backend/access/transam/xlog.c b/src/backend/access/transam/xlog
 +	PG_TRY();
 +	{
 +		RequestCheckpoint(CHECKPOINT_CAUSE_XLOG);
-+		completed = true;
 +		oliphaunt_checkpoint_deferred = false;
 +	}
-+	PG_FINALLY();
++	PG_CATCH();
 +	{
-+		if (!completed)
-+		{
-+			/* No transaction exists to release failed checkpoint locks. */
-+			HOLD_INTERRUPTS();
-+			LWLockReleaseAll();
-+			ConditionVariableCancelSleep();
-+			pgstat_report_wait_end();
-+		}
-+		ReleaseAuxProcessResources(completed);
-+		if (!completed)
-+		{
-+			AtEOXact_Files(false);
-+			AtEOXact_HashTables(false);
-+		}
++		/* Match CheckpointerMain: no transaction owns these resources. */
++		HOLD_INTERRUPTS();
++		LWLockReleaseAll();
++		ConditionVariableCancelSleep();
++		pgstat_report_wait_end();
++		pgaio_error_cleanup();
++		UnlockBuffers();
++		ReleaseAuxProcessResources(false);
++		AtEOXact_Buffers(false);
++		AtEOXact_SMgr();
++		AtEOXact_Files(false);
++		AtEOXact_HashTables(false);
 +		CurrentResourceOwner = saved_owner;
-+		if (!completed)
-+			RESUME_INTERRUPTS();
++		RESUME_INTERRUPTS();
++#ifdef OLIPHAUNT_EMBEDDED
++		MemoryContextSwitchTo(saved_context);
++		failure = CopyErrorData();
++		FlushErrorState();
++#else
++		PG_RE_THROW();
++#endif
 +	}
 +	PG_END_TRY();
++
++#ifdef OLIPHAUNT_EMBEDDED
++	if (failure)
++	{
++		/* Preserve the completed SQL outcome and the original SQLSTATE. */
++		failure->elevel = WARNING;
++		failure->message = psprintf("deferred checkpoint failed: %s", failure->message);
++		ThrowErrorData(failure);
++		FreeErrorData(failure);
++		return;
++	}
++#endif
++	ReleaseAuxProcessResources(true);
++	CurrentResourceOwner = saved_owner;
 +}
 +#endif
 +
  /*
   * Write and/or fsync the log at least as far as WriteRqst indicates.
   *
-@@ -2496,6 +2511,18 @@
+@@ -2496,6 +2569,18 @@
  				 * like a checkpoint is needed, forcibly update RedoRecPtr and
  				 * recheck.
  				 */

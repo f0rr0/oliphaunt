@@ -110,10 +110,11 @@ declared input extent with Finish. An exhausted incomplete exchange fails;
 the adapter does not append a speculative Sync. Public SDK raw methods retain
 their complete-input, buffered-or-callback shape.
 
-Embedded WAL-pressure checkpoints run at an idle query boundary before
-readiness, using PostgreSQL's checkpoint implementation. Their errors remain
-PostgreSQL ErrorResponse bytes even when CommandComplete has already arrived.
-This storage maintenance is distinct from the protocol completion checkpoint.
+The native backend services WAL pressure once at a safe idle command boundary.
+If this maintenance fails after SQL completion, it reports a PostgreSQL warning
+with the original SQLSTATE and leaves work pending for a later safe boundary.
+It never replays the SQL or repeatedly retries a checkpoint during error recovery.
+This storage maintenance is distinct from protocol completion.
 
 FFI schedulers that resume on a different thread use the ABI 10 `_with_error`
 variants with one caller-owned `OliphauntErrorCapture` per invocation. The

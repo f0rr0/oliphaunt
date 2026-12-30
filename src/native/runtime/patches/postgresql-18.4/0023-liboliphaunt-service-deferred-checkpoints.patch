@@ -4,14 +4,15 @@ Subject: [PATCH] Service embedded checkpoints outside transactions before readin
 diff --git a/src/backend/tcop/postgres.c b/src/backend/tcop/postgres.c
 --- a/src/backend/tcop/postgres.c
 +++ b/src/backend/tcop/postgres.c
-@@ -4603,6 +4603,10 @@
- 			{
- 				long		stats_timeout;
- 
+@@ -5494,6 +5494,11 @@
+ 						(errcode(ERRCODE_PROTOCOL_VIOLATION),
+ 						 errmsg("invalid frontend message type %d",
+ 								firstchar)));
+ 		}
 +#ifdef OLIPHAUNT_EMBEDDED
-+				OliphauntPerformDeferredCheckpoint();
++		/* Once per completed input, never on re-entry after ERROR. */
++		if (send_ready_for_query && !IsTransactionOrTransactionBlock())
++			OliphauntPerformDeferredCheckpoint();
 +#endif
-+
- 				/*
- 				 * Process incoming notifies (including self-notifies), if
- 				 * any, and send relevant messages to the client.  Doing it
+ 	}							/* end of input-reading loop */
+ }

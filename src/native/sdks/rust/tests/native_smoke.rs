@@ -460,12 +460,39 @@ fn verify_direct_checkpoint_pressure(root: &Path) -> Result<(), Box<dyn std::err
         .startup_guc("max_wal_size", "64MB")
         .startup_guc("min_wal_size", "32MB")
         .open()?;
-    for _ in 0..2 {
-        let before =
-            database.query("SELECT checkpoint_lsn::text AS lsn FROM pg_control_checkpoint()")?;
-        database.execute(&support::fixture_text("postgres/checkpoint-pressure.sql"))?;
-        let after =
-            database.query("SELECT checkpoint_lsn::text AS lsn FROM pg_control_checkpoint()")?;
+    let pressure = support::fixture_text("postgres/checkpoint-pressure.sql");
+    let checkpoint = "SELECT checkpoint_lsn::text AS lsn FROM pg_control_checkpoint()";
+    // Keep both normal pressure cycles on Windows, where open handles can block renames.
+    for inject_failure in [false, cfg!(unix)] {
+        let before = database.query(checkpoint)?;
+        if inject_failure {
+            // Hide the commit log only after the writes in this disposable cluster.
+            // A watchdog restores it even if recovery loops before ReadyForQuery.
+            let xact = root.join("pgdata/pg_xact");
+            let saved = root.join("pg_xact");
+            let (restore, watchdog) = std::sync::mpsc::channel::<()>();
+            let guard = database.transaction(|tx| {
+                tx.execute(&pressure)?;
+                std::fs::rename(&xact, &saved).unwrap();
+                Ok::<_, oliphaunt::Error>(std::thread::spawn(move || {
+                    let _ = watchdog.recv_timeout(std::time::Duration::from_secs(30));
+                    std::fs::rename(saved, xact).unwrap();
+                }))
+            })?;
+            let blocked = database.query(checkpoint)?;
+            assert_eq!(blocked.get_text(0, "lsn")?, before.get_text(0, "lsn")?);
+            assert_eq!(blocked.notices().len(), 1);
+            assert_eq!(blocked.notices()[0].severity.as_deref(), Some("WARNING"));
+            assert!(database.execute("CHECKPOINT").is_err());
+            restore.send(())?;
+            guard.join().unwrap();
+            // The first SELECT still sees the old LSN. Its idle boundary runs the retry.
+            let retry = database.query(checkpoint)?;
+            assert_eq!(retry.get_text(0, "lsn")?, before.get_text(0, "lsn")?);
+        } else {
+            database.execute(&pressure)?;
+        }
+        let after = database.query(checkpoint)?;
         assert_ne!(before.get_text(0, "lsn")?, after.get_text(0, "lsn")?);
         database.execute("DELETE FROM checkpoint_pressure")?;
         database.execute("VACUUM (FREEZE, ANALYZE) checkpoint_pressure")?;
@@ -575,6 +602,23 @@ fn broker_preserves_configured_identity_and_session_policy_when_available() {
         };
         let mut admin = open("postgres").unwrap();
         verify_protocol_batches(&mut admin).unwrap();
+        // Reject the entire batch before its valid prefix can run. Both raw
+        // paths must preserve the same session for the next operation.
+        admin
+            .execute("CREATE TEMP TABLE prefix_probe(i int)")
+            .unwrap();
+        let mut malformed = simple_query_request("INSERT INTO prefix_probe VALUES (1)");
+        malformed.extend([b'Q', 0]);
+        assert!(admin.exec_protocol_raw(&malformed).is_err());
+        assert!(admin.exec_protocol_raw_stream(&malformed, |_| ()).is_err());
+        assert_eq!(
+            admin
+                .query("SELECT count(*) AS total FROM prefix_probe")
+                .unwrap()
+                .get_text(0, "total")
+                .unwrap(),
+            Some("0")
+        );
         verify_backup_streaming(&mut admin, &root).unwrap();
         for sql in [
             "CREATE ROLE broker_reader LOGIN",
