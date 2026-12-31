@@ -11,7 +11,7 @@ repo_root="$(oliphaunt_resolve_repo_root "$script_dir")"
 . "$repo_root/tools/packaging/apple/archives.sh"
 
 oliphaunt_mobile_target="macos-arm64"
-pg_version="18.4"
+pg_version="18.6"
 runtime_root="${OLIPHAUNT_MACOS_RUNTIME_ROOT:-${OLIPHAUNT_WORK_ROOT:-$repo_root/target/liboliphaunt-pg18}}"
 work_root="${OLIPHAUNT_MACOS_EXTENSION_ARCHIVE_ROOT:-$runtime_root/macos-extension-archives}"
 build_dir="$runtime_root/postgresql-$pg_version"

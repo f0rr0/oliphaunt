@@ -184,11 +184,53 @@ test('Cargo owns transitive, inherited, renamed, build, target and custom source
 });
 
 test('embedded generated payloads follow private producer ownership for source-pin changes', () => {
-  for (const file of ['src/third-party/postgres/source.toml', 'src/third-party/icu/source.toml']) {
+  for (const file of [
+    'src/third-party/postgres/source.toml',
+    'src/third-party/icu/source.toml',
+    'src/wasix/runtime/engine/source.toml',
+    'src/wasix/runtime/engine/patches/wasmer/series',
+  ]) {
     expect(existsSync(path.join(ROOT, file))).toBe(true);
     const plan = buildPlan(graph, [file]);
     expect(plan.releaseProducts).toContain('liboliphaunt-wasix');
     expect(plan.releaseProducts).toContain('oliphaunt-wasix-napi');
+  }
+});
+
+test('release planning does not require generated sources owned by an embedded payload', () => {
+  const scratch = mkdtempSync(path.join(ROOT, 'target/embedded-payload-'));
+  const relative = path.relative(ROOT, scratch).split(path.sep).join('/');
+  try {
+    mkdirSync(path.join(scratch, 'consumer/src'), { recursive: true });
+    mkdirSync(path.join(scratch, 'producer'), { recursive: true });
+    writeFileSync(
+      path.join(scratch, 'Cargo.toml'),
+      '[workspace]\nmembers = ["consumer", "producer"]\n',
+    );
+    writeFileSync(path.join(scratch, 'consumer/src/lib.rs'), 'pub fn consumer() {}\n');
+    writeFileSync(
+      path.join(scratch, 'consumer/Cargo.toml'),
+      '[package]\nname = "consumer"\nversion = "1.0.0"\n[dependencies]\nproducer = { path = "../producer" }\n',
+    );
+    writeFileSync(
+      path.join(scratch, 'producer/Cargo.toml'),
+      '[package]\nname = "producer"\nversion = "1.0.0"\n[lib]\npath = "upstream/src/lib.rs"\n',
+    );
+    const impacts = declaredSharedSourceImpacts({
+      'oliphaunt-wasix-napi': {
+        embedded_cargo_manifests: [`${relative}/consumer/Cargo.toml`],
+        embedded_payload_products: ['liboliphaunt-wasix'],
+      },
+      'liboliphaunt-wasix': { path: `${relative}/producer` },
+    });
+    expect(impacts.some((row) => row.source_paths.includes(`${relative}/consumer/src`))).toBe(true);
+    expect(impacts.some((row) => row.source_paths.some((file) => file.includes('/upstream')))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(scratch, 'producer/upstream'))).toBe(false);
+    expect(existsSync(path.join(scratch, 'Cargo.lock'))).toBe(false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
@@ -447,9 +489,20 @@ for (const scenario of [
     ],
   },
   {
-    name: 'broker and Rust SDK retain the older published broker requirement',
-    files: ['src/native/broker/src/lib.rs', 'src/native/sdks/rust/src/lib.rs'],
-    products: ['oliphaunt-broker', 'oliphaunt-rust', 'oliphaunt-kotlin', 'oliphaunt-swift'],
+    name: 'broker and both native SDKs ship matching broker requirements',
+    message: 'feat!: change the private broker protocol',
+    files: [
+      'src/native/broker/src/lib.rs',
+      'src/native/sdks/rust/src/lib.rs',
+      'src/native/sdks/ts/src/index.ts',
+    ],
+    products: [
+      'oliphaunt-broker',
+      'oliphaunt-rust',
+      'oliphaunt-js',
+      'oliphaunt-kotlin',
+      'oliphaunt-swift',
+    ],
   },
   {
     name: 'WASIX compiled inputs advance while installed SDK pins retain published history',
@@ -581,7 +634,8 @@ for (const scenario of [
       if (scenario.files.some((file) => file.endsWith('/source.toml')))
         run('bash', ['tools/release/sync-release-pr.sh']);
       run('git', ['add', '-A']);
-      run('git', ['commit', '-qm', 'fix: repair shipped behavior']);
+      const message = scenario.message ?? 'fix: repair shipped behavior';
+      run('git', ['commit', '-qm', message]);
       const source = run('git', ['rev-parse', 'HEAD']);
       const entries = compatibilityVersionEntries(graph.products, { requireSourceProduct: true });
       const readCompatibility = (product, dependency, _prefix, { ref = null } = {}) => {
@@ -599,7 +653,7 @@ for (const scenario of [
         [
           {
             sha: source,
-            message: 'fix: repair shipped behavior',
+            message,
             files: run('git', ['diff', '--name-only', baseline, source]).split('\n'),
           },
         ],
@@ -686,10 +740,18 @@ for (const scenario of [
         frozenConsumerMatrix(plan).include.length,
       );
       if (scenario.products.includes('oliphaunt-rust')) {
-        // The SDK can already require an older broker at the start of this release.
-        expect(readCompatibility('oliphaunt-rust', 'oliphaunt-broker')).toBe(
-          readCompatibility('oliphaunt-rust', 'oliphaunt-broker', undefined, { ref: source }),
+        const rust = Bun.TOML.parse(
+          readFileSync(path.join(scratch, 'src/native/sdks/rust/Cargo.toml'), 'utf8'),
         );
+        expect(rust['build-dependencies']['oliphaunt-build'].version).toBe(
+          products['oliphaunt-rust'].version,
+        );
+        for (const sdk of ['oliphaunt-rust', 'oliphaunt-js']) {
+          if (!scenario.products.includes(sdk)) continue;
+          expect(readCompatibility(sdk, 'oliphaunt-broker')).toBe(
+            products['oliphaunt-broker'].version,
+          );
+        }
         expect(products['oliphaunt-broker'].version).not.toBe(
           graph.products['oliphaunt-broker'].version,
         );

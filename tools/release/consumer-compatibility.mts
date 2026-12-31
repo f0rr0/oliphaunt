@@ -4,15 +4,6 @@ import { compareText, loadProducts, productCompatibilityVersion } from './releas
 
 const EXTENSION_RUNTIMES = new Set(['liboliphaunt-native', 'liboliphaunt-wasix']);
 
-export function isDefaultExtensionRequirement(products, consumer, producer) {
-  return (
-    products[consumer]?.kind === 'sdk' &&
-    (products[consumer].exact_extension_runtime === producer ||
-      typeof products[producer]?.exact_extension_runtime === 'string' ||
-      (consumer === 'oliphaunt-wasix-ts' && producer === 'oliphaunt-wasix-napi'))
-  );
-}
-
 function extensionConsumerContracts(products) {
   const consumers = [];
   for (const [product, metadata] of Object.entries(products)) {

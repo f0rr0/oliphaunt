@@ -1,3 +1,10 @@
+import { optionRecord, timeoutMilliseconds } from '@oliphaunt/ts-query/internal/resource-options';
+import {
+  OperationBudget,
+  normalizeAdmissionLimits,
+  snapshotProtocolInput,
+} from '@oliphaunt/ts-query/internal/operation-budget';
+import { synchronousProtocolChunkConsumer } from '@oliphaunt/ts-query/internal/protocol-stream';
 import { applicationData } from './storage';
 import { normalizeExtensions, type NativeExtension } from './extensions.js';
 import {
@@ -56,12 +63,18 @@ export type RestoreDestination = Exclude<DatabaseStorage, { readonly kind: 'temp
 
 export type BrokerOptions = {
   startupTimeoutMs?: number;
+  recoveryTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
   operationTimeoutMs?: number;
 };
 
 export type RestoreOptions = { broker?: BrokerOptions };
 
+export type AdmissionLimits =
+  import('@oliphaunt/ts-query/internal/operation-budget').AdmissionLimits;
+
 export type OpenConfig = {
+  admission?: AdmissionLimits;
   broker?: BrokerOptions;
   storage?: DatabaseStorage;
   startupGUCs?: Readonly<Record<string, string>>;
@@ -129,6 +142,7 @@ export type OliphauntDatabase = {
   execProtocolRaw(input: BinaryInput): Promise<Uint8Array>;
   execProtocolRawStream(input: BinaryInput, onChunk: ProtocolChunkCallback): Promise<void>;
   backup(): Promise<Uint8Array>;
+  backupToFile(destination: string): Promise<void>;
   cancel(): Promise<void>;
   /**
    * Own the session for one callback. Use callback return/throw or rollback()
@@ -164,6 +178,8 @@ const forgottenDatabaseRegistry: ForgottenDatabaseRegistry | undefined =
     : undefined;
 
 class NativeOliphauntDatabase implements OliphauntDatabase {
+  readonly #operationBudget: OperationBudget;
+
   readonly #native: NativeOliphauntModule;
   readonly #handle: number;
   readonly #jsiTransport: JsiRawProtocolTransport;
@@ -189,6 +205,14 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     config: NativeOpenConfig,
     broker: boolean,
   ) {
+    const admission =
+      config.admissionMaxPendingOperations === undefined
+        ? undefined
+        : {
+            maxPendingOperations: config.admissionMaxPendingOperations,
+            highWaterMarkBytes: config.admissionHighWaterMarkBytes!,
+          };
+    this.#operationBudget = new OperationBudget(admission);
     this.#broker = broker;
     this.#operationTimeout = config.operationTimeoutMs;
     this.#native = native;
@@ -212,14 +236,21 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const plan = planQuery(sql, parameters, snapshotParameterOptions(options));
-      return this.#serialize(() =>
-        runQueryPlan(
-          (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
-          plan,
-          parseCommandResponse,
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+          return this.#serialize(
+            () =>
+              runQueryPlan(
+                (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
+                plan,
+                parseCommandResponse,
+              ),
+            release,
+          );
+        },
+        () => this.#operationTail,
       );
     });
   }
@@ -230,17 +261,22 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const stableOptions = snapshotQueryOptions(options);
-      const plan = planQuery(sql, parameters, stableOptions);
-      return this.#serialize(async () => {
-        const raw = await runQueryPlan(
-          (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
-          plan,
-          parseQueryRawResponse,
-        );
-        return decodeQueryResult<Row, Options>(raw, stableOptions);
-      });
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const stableOptions = snapshotQueryOptions(options);
+          const plan = planQuery(sql, parameters, stableOptions, retain);
+          return this.#serialize(async () => {
+            const raw = await runQueryPlan(
+              (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
+              plan,
+              parseQueryRawResponse,
+            );
+            return decodeQueryResult<Row, Options>(raw, stableOptions);
+          }, release);
+        },
+        () => this.#operationTail,
+      );
     });
   }
 
@@ -250,14 +286,21 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const plan = planQuery(sql, parameters, snapshotParameterOptions(options));
-      return this.#serialize(() =>
-        runQueryPlan(
-          (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
-          plan,
-          parseQueryRawResponse,
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+          return this.#serialize(
+            () =>
+              runQueryPlan(
+                (input, parse) => this.#runOrdinaryExchangeUnlocked(input, parse),
+                plan,
+                parseQueryRawResponse,
+              ),
+            release,
+          );
+        },
+        () => this.#operationTail,
       );
     });
   }
@@ -267,43 +310,75 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const input = structuredSimpleQuery(sql);
-      const stableOptions = snapshotReadOptions(options);
-      return this.#serialize(() =>
-        this.#runOrdinaryExchangeUnlocked(input, (bytes) =>
-          parseExecResponse<Row, Options>(bytes, stableOptions),
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const input = structuredSimpleQuery(sql, retain);
+          const stableOptions = snapshotReadOptions(options);
+          return this.#serialize(
+            () =>
+              this.#runOrdinaryExchangeUnlocked(input, (bytes) =>
+                parseExecResponse<Row, Options>(bytes, stableOptions),
+              ),
+            release,
+          );
+        },
+        () => this.#operationTail,
       );
     });
   }
 
   describe(sql: string, parameterTypeOids: ReadonlyArray<number> = []): Promise<DescribeResult> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const input = describeQuery(sql, [...parameterTypeOids]);
-      return this.#serialize(() => this.#runOrdinaryExchangeUnlocked(input, parseDescribeResponse));
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const input = describeQuery(sql, parameterTypeOids, retain);
+          return this.#serialize(
+            () => this.#runOrdinaryExchangeUnlocked(input, parseDescribeResponse),
+            release,
+          );
+        },
+        () => this.#operationTail,
+      );
     });
   }
 
   execProtocolRaw(input: BinaryInput): Promise<Uint8Array> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      const bytes = toUint8Array(input).slice();
-      return this.#serialize(() => this.#runRawProtocolUnlocked(bytes));
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const bytes = snapshotProtocolInput(input, retain);
+          return this.#serialize(() => this.#runRawProtocolUnlocked(bytes), release);
+        },
+        () => this.#operationTail,
+      );
     });
   }
 
   execProtocolRawStream(input: BinaryInput, onChunk: ProtocolChunkCallback): Promise<void> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      if (typeof onChunk !== 'function') {
-        throw new TypeError('protocol stream callback must be a function');
-      }
-      const bytes = toUint8Array(input).slice();
-      return this.#serialize(() => {
-        return this.#execProtocolStreamUnlocked(bytes, onChunk);
-      });
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          const consumer = synchronousProtocolChunkConsumer(
+            onChunk,
+            () => {
+              this.#assertNotInProtocolStreamCallback();
+              this.#streamCallbackActive = true;
+            },
+            () => {
+              this.#streamCallbackActive = false;
+            },
+          );
+          const bytes = snapshotProtocolInput(input, retain);
+          return this.#serialize(() => {
+            return this.#execProtocolStreamUnlocked(bytes, consumer.callback);
+          }, release);
+        },
+        () => this.#operationTail,
+      );
     });
   }
 
@@ -324,15 +399,18 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
   }
 
   async #execProtocolStreamUnlocked(
-    input: BinaryInput,
+    input: Uint8Array,
     onChunk: ProtocolChunkCallback,
   ): Promise<void> {
-    if (typeof onChunk !== 'function') {
-      throw new TypeError('protocol stream callback must be a function');
-    }
     let outcome: JsiProtocolStreamOutcome;
     try {
-      outcome = await this.#execProtocolStreamOutcomeUnlocked(input, onChunk);
+      outcome = await execProtocolStreamJsi(
+        this.#jsiTransport,
+        this.#handle,
+        input,
+        onChunk,
+        this.#deadline,
+      );
     } catch (error) {
       this.#poison(asError(error, 'streaming raw PostgreSQL recovery was not proven'));
       throw error;
@@ -340,38 +418,51 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     if (outcome.kind === 'callbackAborted') throw outcome.error;
   }
 
-  async #execProtocolStreamOutcomeUnlocked(
-    input: BinaryInput,
-    onChunk: ProtocolChunkCallback,
-  ): Promise<JsiProtocolStreamOutcome> {
-    const consumer = synchronousProtocolChunkConsumer(
-      onChunk,
-      () => {
-        this.#assertNotInProtocolStreamCallback();
-        this.#streamCallbackActive = true;
-      },
-      () => {
-        this.#streamCallbackActive = false;
-      },
-    );
-    return execProtocolStreamJsi(
-      this.#jsiTransport,
-      this.#handle,
-      toUint8Array(input),
-      consumer,
-      this.#deadline,
-    );
-  }
-
   backup(): Promise<Uint8Array> {
     return this.#capturePromiseFailure(() => {
-      this.#assertNoActiveTransaction();
-      return this.#serialize(() => {
-        return this.#runNativeOperation(() =>
-          backupJsi(this.#jsiTransport, this.#handle, this.#deadline),
-        );
-      });
+      return this.#operationBudget.admit(
+        (_retain, release) => {
+          this.#assertNoActiveTransaction();
+          return this.#serialize(() => {
+            return this.#runNativeOperation(() =>
+              backupJsi(this.#jsiTransport, this.#handle, this.#deadline),
+            );
+          }, release);
+        },
+        () => this.#operationTail,
+      );
     });
+  }
+
+  backupToFile(destination: string): Promise<void> {
+    return this.#capturePromiseFailure(() =>
+      this.#operationBudget.admit(
+        (retain, release) => {
+          this.#assertNoActiveTransaction();
+          if (
+            typeof destination !== 'string' ||
+            destination.length === 0 ||
+            destination.includes('\0')
+          ) {
+            throw new TypeError(
+              'backup destination must be a nonempty host path without NUL bytes',
+            );
+          }
+          retain(destination.length * 3);
+          const backup = this.#jsiTransport.backupToFile;
+          if (typeof backup !== 'function') {
+            throw new Error(
+              'file backup requires rebuilding the app with the current Oliphaunt bindings',
+            );
+          }
+          return this.#serialize(
+            () => this.#runNativeOperation(() => backup(this.#handle, destination, this.#deadline)),
+            release,
+          );
+        },
+        () => this.#operationTail,
+      ),
+    );
   }
 
   async cancel(): Promise<void> {
@@ -400,73 +491,87 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
         return Promise.reject(new Error(transactionPinnedMessage));
       }
       this.#activeTransaction = true;
-      const operation = this.#serialize(async () => {
-        const transaction = new OliphauntTransactionHandle(
-          (input, parse) => this.#runKnownExchangeUnlocked(input, parse, true),
-          () => this.#rollbackControlUnlocked(),
-          (cause) => this.#poison(cause),
-          (predecessor, body) => this.#admit(predecessor, body),
-        );
-        try {
-          await this.#beginControlUnlocked();
-          this.#deadline = undefined;
-
-          let result: T;
-          try {
-            result = await body(transaction);
-          } catch (bodyError) {
-            const settlement = await transaction.sealAndDrain();
-            if (
-              settlement.kind === 'ready' ||
-              (settlement.kind === 'failed' && settlement.needsRollback)
-            ) {
-              try {
-                await this.#rollbackControlUnlocked();
-              } catch (rollbackError) {
-                throw transactionRollbackAggregate(bodyError, rollbackError);
-              }
-            }
-            if (
-              settlement.kind === 'failed' &&
-              !settlement.needsRollback &&
-              settlement.error !== bodyError
-            ) {
-              throw transactionCallbackAggregate(
-                bodyError,
-                settlement.error,
-                'Oliphaunt transaction callback failed after an independent database failure',
-              );
-            }
-            throw bodyError;
-          }
-
-          const settlement = await transaction.sealAndDrain();
-          if (settlement.kind === 'rolledBack') {
-            return result;
-          }
-          if (settlement.kind === 'failed') {
-            if (settlement.needsRollback) {
-              try {
-                await this.#rollbackControlUnlocked();
-              } catch (rollbackError) {
-                throw transactionRollbackAggregate(settlement.error, rollbackError);
-              }
-            }
-            throw settlement.error;
-          }
-
-          const commit = await this.#commitControlUnlocked();
-          if (commit === 'rolledBack') {
-            throw (
-              transaction.firstFailure ??
-              transactionBoundaryError('COMMIT', 'ROLLBACK', 'idle', 'idle')
+      let operation: Promise<T>;
+      try {
+        const enter = (releaseBegin: () => void) =>
+          this.#serialize(async () => {
+            const transaction = new OliphauntTransactionHandle(
+              (input, parse) => this.#runKnownExchangeUnlocked(input, parse, true),
+              () => this.#rollbackControlUnlocked(),
+              (cause) => this.#poison(cause),
+              (predecessor, body, release) => this.#admit(predecessor, body, release),
+              this.#operationBudget,
             );
-          }
-          return result;
-        } finally {
-          transaction.expire();
-        }
-      });
+            try {
+              try {
+                await this.#beginControlUnlocked();
+              } finally {
+                // The transaction lease does not consume an ordinary operation slot.
+                releaseBegin();
+              }
+              this.#deadline = undefined;
+
+              let result: T;
+              try {
+                result = await body(transaction);
+              } catch (bodyError) {
+                const settlement = await transaction.sealAndDrain();
+                if (
+                  settlement.kind === 'ready' ||
+                  (settlement.kind === 'failed' && settlement.needsRollback)
+                ) {
+                  try {
+                    await this.#rollbackControlUnlocked();
+                  } catch (rollbackError) {
+                    throw transactionRollbackAggregate(bodyError, rollbackError);
+                  }
+                }
+                if (
+                  settlement.kind === 'failed' &&
+                  !settlement.needsRollback &&
+                  settlement.error !== bodyError
+                ) {
+                  throw transactionCallbackAggregate(
+                    bodyError,
+                    settlement.error,
+                    'Oliphaunt transaction callback failed after an independent database failure',
+                  );
+                }
+                throw bodyError;
+              }
+
+              const settlement = await transaction.sealAndDrain();
+              if (settlement.kind === 'rolledBack') {
+                return result;
+              }
+              if (settlement.kind === 'failed') {
+                if (settlement.needsRollback) {
+                  try {
+                    await this.#rollbackControlUnlocked();
+                  } catch (rollbackError) {
+                    throw transactionRollbackAggregate(settlement.error, rollbackError);
+                  }
+                }
+                throw settlement.error;
+              }
+
+              const commit = await this.#commitControlUnlocked();
+              if (commit === 'rolledBack') {
+                throw (
+                  transaction.firstFailure ??
+                  transactionBoundaryError('COMMIT', 'ROLLBACK', 'idle', 'idle')
+                );
+              }
+              return result;
+            } finally {
+              transaction.expire();
+            }
+          });
+        operation = this.#operationBudget.admitBegin(enter, () => this.#operationTail);
+      } catch (error) {
+        this.#activeTransaction = false;
+        throw error;
+      }
       return operation.finally(() => {
         this.#activeTransaction = false;
       });
@@ -580,15 +685,19 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     }
   }
 
-  #serialize<T>(body: () => T | Promise<T>): Promise<T> {
-    const operation = this.#admit(this.#operationTail, body);
+  #serialize<T>(body: () => T | Promise<T>, release?: () => void): Promise<T> {
+    const operation = this.#admit(this.#operationTail, body, release);
     this.#operationTail = Promise.allSettled([this.#operationTail, operation]).then(
       () => undefined,
     );
     return operation;
   }
 
-  #admit<T>(predecessor: Promise<void>, body: () => T | Promise<T>): Promise<T> {
+  #admit<T>(
+    predecessor: Promise<void>,
+    body: () => T | Promise<T>,
+    release?: () => void,
+  ): Promise<T> {
     const clock = this.#jsiTransport.continuousTimeMillis;
     const deadline =
       this.#operationTimeout === undefined
@@ -598,18 +707,21 @@ class NativeOliphauntDatabase implements OliphauntDatabase {
     let expired = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waiting = predecessor.then(async () => {
-      if (expired) return undefined as T; // Keep the queue behind the previous owner.
-      admitted = true;
-      if (timer !== undefined) clearTimeout(timer);
-      this.#assertHealthy();
-      if (this.#broker && this.#closeTeardownStarted) throw brokerDeadlineError('cancelled', true);
-      if (deadline !== undefined && clock!() >= deadline)
-        throw brokerDeadlineError('deadline', false);
-      this.#deadline = deadline;
       try {
+        if (expired) return undefined as T; // Keep the queue behind the previous owner.
+        admitted = true;
+        if (timer !== undefined) clearTimeout(timer);
+        this.#assertHealthy();
+        if (this.#broker && this.#closeTeardownStarted)
+          throw brokerDeadlineError('cancelled', true);
+        if (deadline !== undefined && clock!() >= deadline)
+          throw brokerDeadlineError('deadline', false);
+        this.#deadline = deadline;
         return await body();
       } finally {
         this.#deadline = undefined;
+        // Release at owner completion, independently of an early caller deadline.
+        release?.();
       }
     });
     if (deadline === undefined) return waiting;
@@ -823,10 +935,16 @@ type TransactionSettlement =
   | Readonly<{ kind: 'failed'; error: Error; needsRollback: boolean }>;
 
 class OliphauntTransactionHandle implements OliphauntTransaction {
+  readonly #operationBudget: OperationBudget;
+
   readonly #exchange: StructuredExchange;
   readonly #rollbackControl: () => Promise<void>;
   readonly #poison: (cause: Error) => void;
-  readonly #admit: <T>(predecessor: Promise<void>, body: () => T | Promise<T>) => Promise<T>;
+  readonly #admit: <T>(
+    predecessor: Promise<void>,
+    body: () => T | Promise<T>,
+    release?: () => void,
+  ) => Promise<T>;
   #state: TransactionState = 'active';
   #tail = Promise.resolve();
   #failure?: Readonly<{ error: Error; needsRollback: boolean }>;
@@ -836,8 +954,14 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     exchange: StructuredExchange,
     rollbackControl: () => Promise<void>,
     poison: (cause: Error) => void,
-    admit: <T>(predecessor: Promise<void>, body: () => T | Promise<T>) => Promise<T>,
+    admit: <T>(
+      predecessor: Promise<void>,
+      body: () => T | Promise<T>,
+      release?: () => void,
+    ) => Promise<T>,
+    operationBudget: OperationBudget,
   ) {
+    this.#operationBudget = operationBudget;
     this.#exchange = exchange;
     this.#rollbackControl = rollbackControl;
     this.#poison = poison;
@@ -858,14 +982,21 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<CommandResult> {
     return promiseFromSynchronousCall(() => {
-      assertNoTransactionChain(sql);
-      const plan = planQuery(sql, parameters, snapshotParameterOptions(options));
-      return this.#enqueue(() =>
-        runQueryPlan(
-          (input, parse) => this.#runTransactionExchange(input, parse),
-          plan,
-          parseCommandResponse,
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          assertNoTransactionChain(sql);
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+          return this.#enqueue(
+            () =>
+              runQueryPlan(
+                (input, parse) => this.#runTransactionExchange(input, parse),
+                plan,
+                parseCommandResponse,
+              ),
+            release,
+          );
+        },
+        () => this.#tail,
       );
     });
   }
@@ -876,17 +1007,22 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: Options & QueryOptions = {} as Options & QueryOptions,
   ): Promise<QueryResult<InferQueryRow<Options, Row>>> {
     return promiseFromSynchronousCall(() => {
-      assertNoTransactionChain(sql);
-      const stableOptions = snapshotQueryOptions(options);
-      const plan = planQuery(sql, parameters, stableOptions);
-      return this.#enqueue(async () => {
-        const raw = await runQueryPlan(
-          (input, parse) => this.#runTransactionExchange(input, parse),
-          plan,
-          parseQueryRawResponse,
-        );
-        return decodeQueryResult<Row, Options>(raw, stableOptions);
-      });
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          assertNoTransactionChain(sql);
+          const stableOptions = snapshotQueryOptions(options);
+          const plan = planQuery(sql, parameters, stableOptions, retain);
+          return this.#enqueue(async () => {
+            const raw = await runQueryPlan(
+              (input, parse) => this.#runTransactionExchange(input, parse),
+              plan,
+              parseQueryRawResponse,
+            );
+            return decodeQueryResult<Row, Options>(raw, stableOptions);
+          }, release);
+        },
+        () => this.#tail,
+      );
     });
   }
 
@@ -896,14 +1032,21 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: ParameterOptions = {},
   ): Promise<RawQueryResult> {
     return promiseFromSynchronousCall(() => {
-      assertNoTransactionChain(sql);
-      const plan = planQuery(sql, parameters, snapshotParameterOptions(options));
-      return this.#enqueue(() =>
-        runQueryPlan(
-          (input, parse) => this.#runTransactionExchange(input, parse),
-          plan,
-          parseQueryRawResponse,
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          assertNoTransactionChain(sql);
+          const plan = planQuery(sql, parameters, snapshotParameterOptions(options), retain);
+          return this.#enqueue(
+            () =>
+              runQueryPlan(
+                (input, parse) => this.#runTransactionExchange(input, parse),
+                plan,
+                parseQueryRawResponse,
+              ),
+            release,
+          );
+        },
+        () => this.#tail,
       );
     });
   }
@@ -913,21 +1056,36 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     options: Options & QueryReadOptions = {} as Options & QueryReadOptions,
   ): Promise<ExecResult<InferQueryRow<Options, Row>>> {
     return promiseFromSynchronousCall(() => {
-      assertNoTransactionChain(sql);
-      const input = structuredSimpleQuery(sql);
-      const stableOptions = snapshotReadOptions(options);
-      return this.#enqueue(() =>
-        this.#runTransactionExchange(input, (bytes) =>
-          parseExecResponse<Row, Options>(bytes, stableOptions),
-        ),
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          assertNoTransactionChain(sql);
+          const input = structuredSimpleQuery(sql, retain);
+          const stableOptions = snapshotReadOptions(options);
+          return this.#enqueue(
+            () =>
+              this.#runTransactionExchange(input, (bytes) =>
+                parseExecResponse<Row, Options>(bytes, stableOptions),
+              ),
+            release,
+          );
+        },
+        () => this.#tail,
       );
     });
   }
 
   describe(sql: string, parameterTypeOids: ReadonlyArray<number> = []): Promise<DescribeResult> {
     return promiseFromSynchronousCall(() => {
-      const input = describeQuery(sql, [...parameterTypeOids]);
-      return this.#enqueue(() => this.#runTransactionExchange(input, parseDescribeResponse));
+      return this.#operationBudget.admit(
+        (retain, release) => {
+          const input = describeQuery(sql, parameterTypeOids, retain);
+          return this.#enqueue(
+            () => this.#runTransactionExchange(input, parseDescribeResponse),
+            release,
+          );
+        },
+        () => this.#tail,
+      );
     });
   }
 
@@ -967,17 +1125,17 @@ class OliphauntTransactionHandle implements OliphauntTransaction {
     this.#state = 'expired';
   }
 
-  #enqueue<T>(body: () => T | Promise<T>): Promise<T> {
+  #enqueue<T>(body: () => T | Promise<T>, release?: () => void): Promise<T> {
     try {
       this.#assertActive();
-      return this.#enqueueAdmitted(body);
+      return this.#enqueueAdmitted(body, release);
     } catch (error) {
       return Promise.reject(error);
     }
   }
 
-  #enqueueAdmitted<T>(body: () => T | Promise<T>): Promise<T> {
-    const operation = this.#admit(this.#tail, body);
+  #enqueueAdmitted<T>(body: () => T | Promise<T>, release?: () => void): Promise<T> {
+    const operation = this.#admit(this.#tail, body, release);
     void operation.catch((error: unknown) => {
       this.#firstFailure ??= asError(error);
     });
@@ -1111,36 +1269,6 @@ function transactionBoundaryError(
   );
 }
 
-function synchronousProtocolChunkConsumer(
-  callback: ProtocolChunkCallback,
-  enter: () => void,
-  leave: () => void,
-): ProtocolChunkCallback {
-  return (chunk) => {
-    enter();
-    try {
-      const result = (callback as (chunk: Uint8Array) => unknown)(chunk);
-      if (isThenable(result)) {
-        // The native callback boundary cannot await caller work. Observe an
-        // eventual rejection before failing this stream deterministically.
-        void Promise.resolve(result).catch(() => undefined);
-        throw new TypeError(
-          'raw protocol stream callback must complete synchronously and must not return a Promise or thenable',
-        );
-      }
-    } finally {
-      leave();
-    }
-  };
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    ((typeof value === 'object' && value !== null) || typeof value === 'function') &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
-}
-
 function asError(error: unknown, fallback = 'Oliphaunt operation failed'): Error {
   if (error instanceof Error) return error;
   const normalized = errorWithCause(fallback, error);
@@ -1210,9 +1338,18 @@ export function createOliphauntClient(
       backup: BinaryInput,
       options?: RestoreOptions,
     ): Promise<void> {
+      if (options !== undefined && 'admission' in options && options.admission !== undefined) {
+        throw new TypeError('restore has no operation admission queue; set admission on open');
+      }
       const storage = normalizeRestoreDestination(destination);
       const normalized = normalizeOpenConfig({ ...options, storage: destination }, topology);
       Object.assign(storage, {
+        ...(normalized.recoveryTimeoutMs === undefined
+          ? {}
+          : { recoveryTimeoutMs: normalized.recoveryTimeoutMs }),
+        ...(normalized.shutdownTimeoutMs === undefined
+          ? {}
+          : { shutdownTimeoutMs: normalized.shutdownTimeoutMs }),
         ...(normalized.startupTimeoutMs === undefined
           ? {}
           : { startupTimeoutMs: normalized.startupTimeoutMs }),
@@ -1248,13 +1385,30 @@ function normalizeRestoreDestination(destination: RestoreDestination): {
 }
 
 function normalizeOpenConfig(config: OpenConfig, topology: 'direct' | 'broker'): NativeOpenConfig {
+  const admission = normalizeAdmissionLimits(config.admission);
+  const broker = config.broker;
+  const { startupTimeoutMs, operationTimeoutMs, recoveryTimeoutMs, shutdownTimeoutMs } =
+    broker ?? {};
+  if (broker !== undefined)
+    optionRecord(
+      broker,
+      ['startupTimeoutMs', 'operationTimeoutMs', 'recoveryTimeoutMs', 'shutdownTimeoutMs'],
+      'broker options',
+    );
+  if (recoveryTimeoutMs !== undefined)
+    timeoutMilliseconds(recoveryTimeoutMs, 'broker recoveryTimeoutMs');
+  if (shutdownTimeoutMs !== undefined)
+    timeoutMilliseconds(shutdownTimeoutMs, 'broker shutdownTimeoutMs');
+  if (admission !== undefined && admission.maxPendingOperations > 2_147_483_647) {
+    throw new RangeError('admission maxPendingOperations exceeds the mobile integer range');
+  }
   if ('execution' in config || 'topology' in config) {
     throw new TypeError('select topology in the native build configuration, not open or restore');
   }
-  if (config.broker !== undefined && topology !== 'broker') {
+  if (broker !== undefined && topology !== 'broker') {
     throw new TypeError('broker options require a broker native build');
   }
-  for (const value of [config.broker?.startupTimeoutMs, config.broker?.operationTimeoutMs]) {
+  for (const value of [startupTimeoutMs, operationTimeoutMs]) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
       throw new TypeError('broker timeouts must be positive safe integer milliseconds');
     }
@@ -1268,7 +1422,16 @@ function normalizeOpenConfig(config: OpenConfig, topology: 'direct' | 'broker'):
   const storage = normalizeDatabaseStorage(config.storage);
   return {
     ...storage,
-    ...(config.broker ?? {}),
+    ...(admission === undefined
+      ? {}
+      : {
+          admissionMaxPendingOperations: admission.maxPendingOperations,
+          admissionHighWaterMarkBytes: admission.highWaterMarkBytes,
+        }),
+    ...(startupTimeoutMs === undefined ? {} : { startupTimeoutMs }),
+    ...(recoveryTimeoutMs === undefined ? {} : { recoveryTimeoutMs }),
+    ...(shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs }),
+    ...(operationTimeoutMs === undefined ? {} : { operationTimeoutMs }),
     startupGUCs,
     username: config.username,
     database: config.database,

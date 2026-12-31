@@ -1,10 +1,11 @@
+import { physicalArchiveOptions, snapshotRestoreInput } from '../../resources/archive-limits.js';
+import { extractTar } from '../../resources/archive.js';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { serializeOpenConfig } from '../../core/open-config.js';
 import { hostRuntime } from './host-runtime.js';
 import { restoreNativeWasix, restoreNativeWasixDirect } from './native-session.js';
-import { toUint8Array } from '../../protocol/query.js';
 import type { SerializedOpenOptions } from '../../workers/rpc.js';
 import type { PersistentWasixStorage } from '../../storage/types.js';
 import type { BinaryInput } from '../../core/types.js';
@@ -13,24 +14,41 @@ import type { BinaryInput } from '../../core/types.js';
 export async function restoreNodeWasix(
   storage: PersistentWasixStorage,
   bytes: BinaryInput,
+  restoreOptions?: import('../../core/types.js').RestoreOptions,
 ): Promise<void> {
-  const options = serializeOpenConfig({ storage });
-  requireNodeStorage(options);
-  return restoreNativeWasix(options, toUint8Array(bytes));
+  return restoreNodeArchive(storage, bytes, restoreOptions, restoreNativeWasix);
 }
 
 /** @internal Restore synchronously in the importing realm for `/direct`. */
 export async function restoreNodeWasixDirect(
   storage: PersistentWasixStorage,
   bytes: BinaryInput,
+  restoreOptions?: import('../../core/types.js').RestoreOptions,
 ): Promise<void> {
-  const options = serializeOpenConfig({ storage });
-  requireNodeStorage(options);
-  return restoreNativeWasixDirect(options, toUint8Array(bytes));
+  return restoreNodeArchive(storage, bytes, restoreOptions, restoreNativeWasixDirect);
 }
 
-/** @internal Validate and normalize storage shared by direct and Worker entrypoints. */
+function restoreNodeArchive(
+  storage: PersistentWasixStorage,
+  bytes: BinaryInput,
+  restoreOptions: import('../../core/types.js').RestoreOptions | undefined,
+  restore: typeof restoreNativeWasix,
+): Promise<void> {
+  const limits = physicalArchiveOptions(restoreOptions);
+  const options = serializeOpenConfig({ storage });
+  requireNodeStorage(options);
+  const input = snapshotRestoreInput(bytes, limits);
+  if (limits !== undefined) extractTar(input, limits);
+  return restore(options, input);
+}
+
+/** @internal Validate host capabilities and normalize storage for all native entrypoints. */
 export function requireNodeStorage(options: SerializedOpenOptions): void {
+  if (options.timeouts !== undefined) {
+    throw new TypeError(
+      'WASIX lifecycle timeouts require the browser host; native addon owners need quiescent cleanup',
+    );
+  }
   if (options.storage.kind === 'indexed-db' || options.storage.kind === 'opfs') {
     const provider = options.storage.kind === 'indexed-db' ? 'IndexedDB' : 'OPFS';
     throw new TypeError(

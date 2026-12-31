@@ -6,8 +6,36 @@
 // runtime-specific request transport and outer error mapping stay at the
 // facade boundary.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::{fmt, str};
+
+/// Pending preparation, queued and executing work for one asynchronous database owner.
+/// A single operation above the byte watermark runs alone; results and PostgreSQL
+/// allocations are not charged. Both limits must be positive and fit the host owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmissionLimits {
+    pub max_pending_operations: usize,
+    pub high_water_mark_bytes: usize,
+}
+
+impl AdmissionLimits {
+    /// Select both limits explicitly. Builders validate before starting an owner.
+    pub const fn new(max_pending_operations: usize, high_water_mark_bytes: usize) -> Self {
+        Self {
+            max_pending_operations,
+            high_water_mark_bytes,
+        }
+    }
+
+    /// Check the runtime-neutral positive-limit contract.
+    pub fn validate(self) -> std::result::Result<(), &'static str> {
+        if self.max_pending_operations == 0 || self.high_water_mark_bytes == 0 {
+            return Err("admission limits must be positive");
+        }
+        Ok(())
+    }
+}
 
 /// PostgreSQL object identifier used for parameter and result types.
 #[repr(transparent)]
@@ -159,11 +187,16 @@ impl ValueFormat {
 ///
 /// An absent type OID asks PostgreSQL to infer the parameter type. A None
 /// value is SQL NULL; it is independent of the parameter format and type hint.
+pub type Parameter = PendingParameter<'static>;
+
+/// A borrowed or owned parameter while an async call awaits admission.
+/// Public bind builders still take ownership immediately.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Parameter {
+pub struct PendingParameter<'a> {
     type_oid: Option<TypeOid>,
     format: ValueFormat,
-    value: Option<Vec<u8>>,
+    value: Option<Cow<'a, [u8]>>,
 }
 
 impl Parameter {
@@ -181,7 +214,7 @@ impl Parameter {
         Self {
             type_oid: None,
             format: ValueFormat::Text,
-            value: Some(value.into().into_bytes()),
+            value: Some(Cow::Owned(value.into().into_bytes())),
         }
     }
 
@@ -190,7 +223,7 @@ impl Parameter {
         Self {
             type_oid: None,
             format: ValueFormat::Binary,
-            value: Some(value.into()),
+            value: Some(Cow::Owned(value.into())),
         }
     }
 
@@ -218,7 +251,6 @@ impl Parameter {
     pub fn typed_binary(type_oid: TypeOid, value: impl Into<Vec<u8>>) -> Self {
         Self::binary(value).with_type_oid(type_oid)
     }
-
     /// Return the declared PostgreSQL type, or None for server inference.
     pub fn type_oid(&self) -> Option<TypeOid> {
         self.type_oid
@@ -235,6 +267,16 @@ impl Parameter {
     }
 }
 
+impl PendingParameter<'_> {
+    fn into_owned(self) -> Parameter {
+        Parameter {
+            type_oid: self.type_oid,
+            format: self.format,
+            value: self.value.map(|value| Cow::Owned(value.into_owned())),
+        }
+    }
+}
+
 /// Conversion into an owned, typed PostgreSQL bind parameter.
 pub trait IntoParameter: Sized {
     /// Type OID retained when `Option<Self>` is bound as SQL NULL.
@@ -242,6 +284,16 @@ pub trait IntoParameter: Sized {
 
     /// Encode this value as one PostgreSQL parameter.
     fn into_parameter(self) -> Parameter;
+
+    /// Allow built-in slice and text parameters to defer payload copies until
+    /// admission. User-defined conversions keep their existing semantics.
+    #[doc(hidden)]
+    fn into_pending_parameter<'a>(self) -> PendingParameter<'a>
+    where
+        Self: 'a,
+    {
+        self.into_parameter()
+    }
 }
 
 impl IntoParameter for Parameter {
@@ -258,6 +310,17 @@ impl IntoParameter for &str {
     fn into_parameter(self) -> Parameter {
         Parameter::typed_text(TypeOid::TEXT, self)
     }
+
+    fn into_pending_parameter<'a>(self) -> PendingParameter<'a>
+    where
+        Self: 'a,
+    {
+        PendingParameter {
+            type_oid: Self::TYPE_OID,
+            format: ValueFormat::Text,
+            value: Some(Cow::Borrowed(self.as_bytes())),
+        }
+    }
 }
 
 impl IntoParameter for String {
@@ -273,6 +336,13 @@ impl IntoParameter for &String {
 
     fn into_parameter(self) -> Parameter {
         Parameter::typed_text(TypeOid::TEXT, self)
+    }
+
+    fn into_pending_parameter<'a>(self) -> PendingParameter<'a>
+    where
+        Self: 'a,
+    {
+        self.as_str().into_pending_parameter()
     }
 }
 
@@ -312,6 +382,17 @@ impl IntoParameter for &[u8] {
     fn into_parameter(self) -> Parameter {
         Parameter::typed_binary(TypeOid::BYTEA, self)
     }
+
+    fn into_pending_parameter<'a>(self) -> PendingParameter<'a>
+    where
+        Self: 'a,
+    {
+        PendingParameter {
+            type_oid: Self::TYPE_OID,
+            format: ValueFormat::Binary,
+            value: Some(Cow::Borrowed(self)),
+        }
+    }
 }
 
 impl IntoParameter for Vec<u8> {
@@ -334,6 +415,88 @@ where
                 Some(type_oid) => Parameter::typed_null(type_oid),
                 None => Parameter::null(),
             })
+    }
+
+    fn into_pending_parameter<'a>(self) -> PendingParameter<'a>
+    where
+        Self: 'a,
+    {
+        self.map(IntoParameter::into_pending_parameter)
+            .unwrap_or_else(|| None::<T>.into_parameter())
+    }
+}
+
+/// Async input before the owner queue admits a statement.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct PendingStatement<'a> {
+    pub sql: Cow<'a, str>,
+    pub params: Vec<PendingParameter<'a>>,
+}
+
+impl<'a> PendingStatement<'a> {
+    pub fn new(sql: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            sql: sql.into(),
+            params: Vec::new(),
+        }
+    }
+
+    pub fn bind_all<P: IntoParameter + 'a>(&mut self, params: impl IntoIterator<Item = P>) {
+        self.params.extend(
+            params
+                .into_iter()
+                .map(IntoParameter::into_pending_parameter),
+        );
+    }
+
+    // Charge retained allocations, including spare capacity. WASIX materializes
+    // borrowed values for its owner. Native writes them straight into the packet.
+    fn retained_bytes(&self, copy_borrowed: bool) -> usize {
+        let sql = match &self.sql {
+            Cow::Owned(sql) => sql.capacity(),
+            Cow::Borrowed(sql) if copy_borrowed => sql.len(),
+            Cow::Borrowed(_) => 0,
+        };
+        let storage = self
+            .params
+            .capacity()
+            .saturating_mul(size_of::<PendingParameter>());
+        self.params
+            .iter()
+            .fold(sql.saturating_add(storage), |bytes, param| {
+                bytes.saturating_add(match &param.value {
+                    Some(Cow::Owned(value)) => value.capacity(),
+                    Some(Cow::Borrowed(value)) if copy_borrowed => value.len(),
+                    _ => 0,
+                })
+            })
+    }
+
+    pub fn snapshot_bytes(&self) -> usize {
+        self.retained_bytes(true)
+    }
+
+    pub fn into_snapshot(self) -> (String, Vec<Parameter>) {
+        (
+            self.sql.into_owned(),
+            self.params
+                .into_iter()
+                .map(PendingParameter::into_owned)
+                .collect(),
+        )
+    }
+
+    pub fn encoding_bytes(&self, result_format: Option<ValueFormat>) -> Result<usize> {
+        let packet = statement_packet_bytes(&self.sql, &self.params, result_format.is_some())?;
+        Ok(self.retained_bytes(false).saturating_add(packet))
+    }
+
+    pub fn encode(self, result_format: Option<ValueFormat>) -> Result<Vec<u8>> {
+        match result_format {
+            Some(format) => encode_extended(&self.sql, &self.params, format.code()),
+            None => encode_description(&self.sql, &self.params),
+        }
     }
 }
 
@@ -880,7 +1043,9 @@ fn decode_text_bytea(value: ValueRef<'_>, raw: &[u8]) -> std::result::Result<Vec
             return invalid_value(value, "Vec<u8>", "hex bytea has odd length");
         }
         return hex
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let digit = |byte: u8| match byte {
                     b'0'..=b'9' => Some(byte - b'0'),
@@ -1485,12 +1650,55 @@ pub fn simple_query(sql: &str) -> Result<Vec<u8>> {
     if sql.as_bytes().contains(&0) {
         return Err(protocol("simple query SQL must not contain NUL bytes"));
     }
-    let mut body = Vec::with_capacity(sql.len() + 1);
-    body.extend_from_slice(sql.as_bytes());
-    body.push(0);
-    let mut packet = Vec::with_capacity(body.len() + 5);
-    push_frontend_message(&mut packet, b'Q', &body)?;
+    frontend_len(sql.len() + 1)?;
+    let mut packet = Vec::with_capacity(sql.len() + 6);
+    push_header(&mut packet, b'Q', sql.len() + 1)?;
+    packet.extend_from_slice(sql.as_bytes());
+    packet.push(0);
     Ok(packet)
+}
+
+// PostgreSQL frontend frames have a one-byte tag and four-byte length.
+// Compute the actual layout before admission and encode into one allocation.
+const HEADER: usize = 5;
+
+fn parse_body_bytes(sql: &str, count: usize) -> usize {
+    // Unnamed statement, SQL + NUL, parameter count, and one OID per parameter.
+    sql.len()
+        .saturating_add(1 + 1 + 2)
+        .saturating_add(count.saturating_mul(4))
+}
+
+fn bind_body_bytes(params: &[PendingParameter<'_>]) -> usize {
+    // Two empty names, two counts, result count + format, then one format
+    // and one length (also for NULL) per parameter, plus actual payloads.
+    params.iter().fold(10usize, |len, param| {
+        len.saturating_add(2 + 4)
+            .saturating_add(param.value.as_deref().map_or(0, <[u8]>::len))
+    })
+}
+
+fn statement_packet_bytes(
+    sql: &str,
+    params: &[PendingParameter<'_>],
+    execute: bool,
+) -> Result<usize> {
+    // A short list of repeated references can exceed the protocol's i32
+    // frame length. Reject it before attempting a multi-gigabyte allocation.
+    let parse = parse_body_bytes(sql, params.len());
+    frontend_len(parse)?;
+    // Both variants include Parse, Describe (2-byte body) and Sync.
+    let common = 3 * HEADER + 2 + parse;
+    if execute {
+        // Bind and Execute (empty portal + 4-byte row count).
+        let bind = bind_body_bytes(params);
+        frontend_len(bind)?;
+        return common
+            .checked_add(2 * HEADER + 5 + bind)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or_else(|| protocol("frontend protocol message is too large"));
+    }
+    Ok(common)
 }
 
 pub fn extended_statement(
@@ -1498,10 +1706,18 @@ pub fn extended_statement(
     params: &[Parameter],
     result_format_code: i16,
 ) -> Result<Vec<u8>> {
+    encode_extended(sql, params, result_format_code)
+}
+
+fn encode_extended(
+    sql: &str,
+    params: &[PendingParameter<'_>],
+    result_format_code: i16,
+) -> Result<Vec<u8>> {
     reject_copy_statements(sql)?;
     validate_statement_input(sql, params.len())?;
     validate_execution_parameters(params)?;
-    let mut packet = Vec::new();
+    let mut packet = Vec::with_capacity(statement_packet_bytes(sql, params, true)?);
     push_parse(&mut packet, sql, params)?;
     push_bind(&mut packet, params, result_format_code)?;
     push_frontend_message(&mut packet, b'D', &[b'P', 0])?;
@@ -1511,8 +1727,12 @@ pub fn extended_statement(
 }
 
 pub fn describe_statement(sql: &str, params: &[Parameter]) -> Result<Vec<u8>> {
+    encode_description(sql, params)
+}
+
+fn encode_description(sql: &str, params: &[PendingParameter<'_>]) -> Result<Vec<u8>> {
     validate_statement_input(sql, params.len())?;
-    let mut packet = Vec::new();
+    let mut packet = Vec::with_capacity(statement_packet_bytes(sql, params, false)?);
     push_parse(&mut packet, sql, params)?;
     push_frontend_message(&mut packet, b'D', &[b'S', 0])?;
     push_frontend_message(&mut packet, b'S', &[])?;
@@ -1532,10 +1752,10 @@ fn validate_statement_input(sql: &str, parameter_count: usize) -> Result<()> {
     Ok(())
 }
 
-fn validate_execution_parameters(params: &[Parameter]) -> Result<()> {
+fn validate_execution_parameters(params: &[PendingParameter<'_>]) -> Result<()> {
     if let Some(index) = params
         .iter()
-        .position(|parameter| parameter.type_oid().is_some_and(|oid| oid.get() == 0))
+        .position(|parameter| parameter.type_oid.is_some_and(|oid| oid.get() == 0))
     {
         return Err(protocol(format!(
             "execution parameter {index} explicitly declares PostgreSQL type OID 0; omit the type OID to request server inference"
@@ -1544,49 +1764,62 @@ fn validate_execution_parameters(params: &[Parameter]) -> Result<()> {
     Ok(())
 }
 
-fn push_parse(out: &mut Vec<u8>, sql: &str, params: &[Parameter]) -> Result<()> {
-    let mut body = Vec::new();
-    push_cstring(&mut body, "")?;
-    push_cstring(&mut body, sql)?;
-    body.extend_from_slice(&(params.len() as i16).to_be_bytes());
+fn push_parse(out: &mut Vec<u8>, sql: &str, params: &[PendingParameter<'_>]) -> Result<()> {
+    push_header(out, b'P', parse_body_bytes(sql, params.len()))?;
+    push_cstring(out, "")?;
+    push_cstring(out, sql)?;
+    out.extend_from_slice(&(params.len() as i16).to_be_bytes());
     for parameter in params {
-        body.extend_from_slice(
+        out.extend_from_slice(
             &parameter
-                .type_oid()
+                .type_oid
                 .map(TypeOid::get)
                 .unwrap_or_default()
                 .to_be_bytes(),
         );
     }
-    push_frontend_message(out, b'P', &body)
+    Ok(())
 }
 
-fn push_bind(out: &mut Vec<u8>, params: &[Parameter], result_format_code: i16) -> Result<()> {
-    let mut body = Vec::new();
-    push_cstring(&mut body, "")?;
-    push_cstring(&mut body, "")?;
-    body.extend_from_slice(&(params.len() as i16).to_be_bytes());
+fn push_bind(
+    out: &mut Vec<u8>,
+    params: &[PendingParameter<'_>],
+    result_format_code: i16,
+) -> Result<()> {
+    push_header(out, b'B', bind_body_bytes(params))?;
+    push_cstring(out, "")?;
+    push_cstring(out, "")?;
+    out.extend_from_slice(&(params.len() as i16).to_be_bytes());
     for parameter in params {
-        body.extend_from_slice(&parameter.format().code().to_be_bytes());
+        out.extend_from_slice(&parameter.format.code().to_be_bytes());
     }
-    body.extend_from_slice(&(params.len() as i16).to_be_bytes());
+    out.extend_from_slice(&(params.len() as i16).to_be_bytes());
     for parameter in params {
-        match parameter.value() {
-            None => body.extend_from_slice(&(-1_i32).to_be_bytes()),
-            Some(value) => push_sized_value(&mut body, value)?,
+        match parameter.value.as_deref() {
+            None => out.extend_from_slice(&(-1_i32).to_be_bytes()),
+            Some(value) => push_sized_value(out, value)?,
         }
     }
-    body.extend_from_slice(&1_i16.to_be_bytes());
-    body.extend_from_slice(&result_format_code.to_be_bytes());
-    push_frontend_message(out, b'B', &body)
+    out.extend_from_slice(&1_i16.to_be_bytes());
+    out.extend_from_slice(&result_format_code.to_be_bytes());
+    Ok(())
 }
 
 fn push_frontend_message(out: &mut Vec<u8>, tag: u8, body: &[u8]) -> Result<()> {
-    let len = i32::try_from(body.len() + 4)
-        .map_err(|_| protocol("frontend protocol message is too large"))?;
+    push_header(out, tag, body.len())?;
+    out.extend_from_slice(body);
+    Ok(())
+}
+
+fn frontend_len(body_bytes: usize) -> Result<i32> {
+    i32::try_from(body_bytes.saturating_add(4))
+        .map_err(|_| protocol("frontend protocol message is too large"))
+}
+
+fn push_header(out: &mut Vec<u8>, tag: u8, body_bytes: usize) -> Result<()> {
+    let len = frontend_len(body_bytes)?;
     out.push(tag);
     out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(body);
     Ok(())
 }
 
@@ -1908,14 +2141,7 @@ pub fn parse_command_response(
             )));
         }
         match tag {
-            b'E' => {
-                if completion.is_some() {
-                    return Err(protocol(
-                        "execute() received ErrorResponse after statement completion",
-                    ));
-                }
-                postgres_error = Some(parse_error_response(body)?);
-            }
+            b'E' => postgres_error = Some(parse_error_response(body)?),
             b'C' => {
                 match completion {
                     Some(SingleStatementCompletion::Command) => {
@@ -2132,14 +2358,7 @@ pub fn parse_query_response(
                 command_tag = Some(parse_command_complete(body)?);
                 completion = Some(SingleStatementCompletion::Command);
             }
-            b'E' => {
-                if completion.is_some() {
-                    return Err(protocol(
-                        "query() received ErrorResponse after statement completion",
-                    ));
-                }
-                postgres_error = Some(parse_error_response(body)?);
-            }
+            b'E' => postgres_error = Some(parse_error_response(body)?),
             b'G' | b'H' | b'W' | b'd' | b'c' => {
                 return Err(protocol(
                     "query() does not support COPY protocol responses; use exec_protocol_raw or exec_protocol_raw_stream",
@@ -2451,14 +2670,7 @@ pub fn parse_statement_description(bytes: &[u8]) -> Result<StatementDescription>
                 }
                 saw_no_data = true;
             }
-            b'E' => {
-                if fields.is_some() || saw_no_data {
-                    return Err(protocol(
-                        "describe() received ErrorResponse after result description",
-                    ));
-                }
-                postgres_error = Some(parse_error_response(body)?);
-            }
+            b'E' => postgres_error = Some(parse_error_response(body)?),
             b'N' => notices.push(parse_notice_response(body)?),
             b'S' => validate_parameter_status(body)?,
             b'A' => validate_notification_response(body)?,
@@ -2606,7 +2818,8 @@ fn command_tag_row_count(tag: &str) -> Option<u64> {
     parts.last().or(Some(command))?.parse().ok()
 }
 
-fn read_backend_message(bytes: &[u8]) -> Result<(u8, &[u8], &[u8])> {
+/// Split one complete backend frame from a PostgreSQL protocol response.
+pub fn read_backend_message(bytes: &[u8]) -> Result<(u8, &[u8], &[u8])> {
     if bytes.len() < 5 {
         return Err(protocol("truncated backend message header"));
     }
@@ -3409,24 +3622,6 @@ mod protocol_tests {
             "BindComplete out of order",
         );
 
-        let mut error_after_command = Vec::new();
-        push_command_complete(&mut error_after_command, "UPDATE 1");
-        push_error_response(&mut error_after_command, "ERROR", "XX000", "too late");
-        push_ready_for_query(&mut error_after_command);
-        assert_other_error_contains(
-            parse_query_response_bytes(&error_after_command),
-            "ErrorResponse after statement completion",
-        );
-
-        let mut error_after_empty = Vec::new();
-        push_backend_message(&mut error_after_empty, b'I', &[]);
-        push_error_response(&mut error_after_empty, "ERROR", "XX000", "too late");
-        push_ready_for_query(&mut error_after_empty);
-        assert_other_error_contains(
-            parse_any_command_response(&error_after_empty),
-            "ErrorResponse after statement completion",
-        );
-
         let mut close_complete = Vec::new();
         push_backend_message(&mut close_complete, b'3', &[]);
         push_command_complete(&mut close_complete, "UPDATE 1");
@@ -3439,6 +3634,78 @@ mod protocol_tests {
             parse_any_command_response(&close_complete),
             "unexpected backend message tag 0x33",
         );
+    }
+
+    #[test]
+    fn single_statement_parsers_preserve_errors_reported_during_sync() {
+        for expected in [ExpectedProtocol::Simple, ExpectedProtocol::Extended] {
+            for empty in [false, true] {
+                let mut bytes = Vec::new();
+                if expected == ExpectedProtocol::Extended {
+                    push_backend_message(&mut bytes, b'1', &[]);
+                    push_backend_message(&mut bytes, b'2', &[]);
+                    push_backend_message(&mut bytes, b'n', &[]);
+                }
+                if empty {
+                    push_backend_message(&mut bytes, b'I', &[]);
+                } else {
+                    push_command_complete(&mut bytes, "INSERT 0 1");
+                }
+                // Execute can complete before Sync commits and checks deferred constraints.
+                push_error_response(&mut bytes, "ERROR", "23503", "deferred constraint failed");
+                push_notice_response(&mut bytes, "NOTICE", "after completion");
+                push_ready_for_query(&mut bytes);
+                for result in [
+                    parse_command_response(&bytes, expected).map(|_| ()),
+                    parse_query_response(&bytes, expected).map(|_| ()),
+                ] {
+                    let Error::Postgres {
+                        diagnostic,
+                        notices,
+                    } = result.unwrap_err()
+                    else {
+                        panic!("expected the PostgreSQL error reported at Sync");
+                    };
+                    assert_eq!(diagnostic.sqlstate.as_deref(), Some("23503"));
+                    assert_eq!(diagnostic.message, "deferred constraint failed");
+                    assert_eq!(notices[0].message, "after completion");
+                }
+            }
+        }
+
+        let mut rows = Vec::new();
+        push_row_description(&mut rows, &[("answer", TypeOid::INT4.get())]);
+        push_data_row(&mut rows, &[Some("42")]);
+        push_command_complete(&mut rows, "SELECT 1");
+        push_error_response(&mut rows, "ERROR", "58030", "checkpoint failed");
+        push_ready_for_query(&mut rows);
+        assert!(matches!(
+            parse_query_response_bytes(&rows),
+            Err(Error::Postgres { diagnostic, .. }) if diagnostic.sqlstate.as_deref() == Some("58030")
+        ));
+    }
+
+    #[test]
+    fn a_late_server_error_does_not_hide_duplicate_completions() {
+        for error_before_duplicate in [false, true] {
+            let mut bytes = Vec::new();
+            push_command_complete(&mut bytes, "INSERT 0 1");
+            if error_before_duplicate {
+                push_error_response(&mut bytes, "ERROR", "23503", "deferred constraint failed");
+            }
+            push_command_complete(&mut bytes, "INSERT 0 1");
+            if !error_before_duplicate {
+                push_error_response(&mut bytes, "ERROR", "23503", "deferred constraint failed");
+            }
+            push_ready_for_query(&mut bytes);
+            let expected = if error_before_duplicate {
+                "after ErrorResponse"
+            } else {
+                "multiple CommandComplete"
+            };
+            assert_other_error_contains(parse_any_command_response(&bytes), expected);
+            assert_other_error_contains(parse_query_response_bytes(&bytes), expected);
+        }
     }
 
     #[test]
@@ -3544,16 +3811,42 @@ mod protocol_tests {
             "RowDescription out of order",
         );
 
-        let mut error_after_result = Vec::new();
-        push_backend_message(&mut error_after_result, b'1', &[]);
-        push_parameter_description(&mut error_after_result, &[]);
-        push_backend_message(&mut error_after_result, b'n', &[]);
-        push_error_response(&mut error_after_result, "ERROR", "XX000", "too late");
-        push_ready_for_query(&mut error_after_result);
-        assert_other_error_contains(
-            parse_statement_description(&error_after_result),
-            "ErrorResponse after result description",
+        let mut duplicate_result = Vec::new();
+        push_backend_message(&mut duplicate_result, b'1', &[]);
+        push_parameter_description(&mut duplicate_result, &[]);
+        push_backend_message(&mut duplicate_result, b'n', &[]);
+        push_backend_message(&mut duplicate_result, b'n', &[]);
+        push_error_response(
+            &mut duplicate_result,
+            "ERROR",
+            "23503",
+            "deferred constraint failed",
         );
+        push_ready_for_query(&mut duplicate_result);
+        assert_other_error_contains(
+            parse_statement_description(&duplicate_result),
+            "NoData out of order",
+        );
+    }
+
+    #[test]
+    fn describe_preserves_errors_reported_during_sync() {
+        for has_rows in [false, true] {
+            let mut bytes = Vec::new();
+            push_backend_message(&mut bytes, b'1', &[]);
+            push_parameter_description(&mut bytes, &[]);
+            if has_rows {
+                push_row_description(&mut bytes, &[("answer", TypeOid::INT4.get())]);
+            } else {
+                push_backend_message(&mut bytes, b'n', &[]);
+            }
+            push_error_response(&mut bytes, "ERROR", "23503", "deferred constraint failed");
+            push_ready_for_query(&mut bytes);
+            assert!(matches!(
+                parse_statement_description(&bytes),
+                Err(Error::Postgres { diagnostic, .. }) if diagnostic.sqlstate.as_deref() == Some("23503")
+            ));
+        }
     }
 
     fn push_parameter_description(bytes: &mut Vec<u8>, types: &[TypeOid]) {
@@ -3652,6 +3945,78 @@ mod protocol_tests {
         assert_eq!(error(Some("ERROR"), None).to_string(), "ERROR: failed");
         assert_eq!(error(None, Some("XX000")).to_string(), "[XX000]: failed");
         assert_eq!(error(None, None).to_string(), "failed");
+    }
+
+    #[test]
+    fn async_statement_owns_borrowed_payloads_only_at_admission() {
+        let text = String::from("text");
+        let bytes = [0, 1, 2];
+        let sql = "SELECT $1, $2, $3, $4";
+        let mut input = PendingStatement::new(sql);
+        input.bind_all([Some(bytes.as_slice()), None]);
+        input.bind_all([&text]);
+        input.bind_all([text.as_str()]);
+        let values = [&bytes[..], &[], text.as_bytes(), text.as_bytes()];
+        for (index, param) in input.params.iter().enumerate() {
+            if index == 1 {
+                assert_eq!(param.type_oid, Some(TypeOid::BYTEA));
+                assert!(param.value.is_none());
+            } else {
+                let Some(Cow::Borrowed(value)) = &param.value else {
+                    panic!("copied while pending")
+                };
+                assert!(std::ptr::eq(*value, values[index]));
+            }
+        }
+
+        let storage = input.params.capacity() * size_of::<Parameter>();
+        assert_eq!(
+            input.snapshot_bytes(),
+            storage + sql.len() + bytes.len() + 2 * text.len()
+        );
+        let packet = encode_extended(sql, &input.params, 1).unwrap();
+        assert_eq!(packet.len(), packet.capacity());
+        assert_eq!(
+            input.encoding_bytes(Some(ValueFormat::Binary)).unwrap(),
+            storage + packet.len()
+        );
+        let (snapshot_sql, snapshot_params) = input.into_snapshot();
+        assert_eq!(
+            packet,
+            extended_statement(&snapshot_sql, &snapshot_params, 1).unwrap()
+        );
+        assert_ne!(snapshot_params[0].value().unwrap().as_ptr(), bytes.as_ptr());
+    }
+
+    #[test]
+    fn async_statement_counts_spare_capacity_and_transfers_owned_payloads() {
+        let mut sql = String::with_capacity(2048);
+        sql.push_str("SELECT $1");
+        let mut bytes = Vec::with_capacity(4096);
+        bytes.push(7);
+        let pointer = bytes.as_ptr();
+        let payload = sql.capacity() + bytes.capacity();
+        let mut input = PendingStatement::new(sql);
+        input.bind_all([bytes]);
+        let retained = payload + input.params.capacity() * size_of::<Parameter>();
+        assert_eq!(input.snapshot_bytes(), retained);
+        let description = encode_description(&input.sql, &input.params).unwrap();
+        assert_eq!(
+            input.encoding_bytes(None).unwrap(),
+            retained + description.len()
+        );
+        assert_eq!(description.len(), description.capacity());
+        let (_, params) = input.into_snapshot();
+        assert_eq!(params[0].value().unwrap().as_ptr(), pointer);
+    }
+
+    #[test]
+    fn repeated_borrowed_values_reject_oversized_bind_before_allocating() {
+        let bytes = vec![0u8; 1024 * 1024];
+        let mut input = PendingStatement::new("SELECT $1");
+        input.bind_all(std::iter::repeat_n(bytes.as_slice(), 2048));
+        assert!(input.encoding_bytes(Some(ValueFormat::Text)).is_err());
+        assert!(input.encode(Some(ValueFormat::Text)).is_err());
     }
 
     #[test]

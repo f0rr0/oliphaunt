@@ -1,18 +1,18 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
-
-import { compareText, loadProducts, releaseOrder } from './release-graph.mts';
-import { registryPackageRows } from './release-artifact-targets.mts';
+import { extensionNpmWasixPackageForProduct } from '../../src/extensions/artifacts/packages/tools/extension-registry-packages.mts';
 import {
   EXTENSION_AOT_PACKAGE_SUFFIXES,
   EXTENSION_PORTABLE_TARGET,
+  supportsAotPayloadParts,
 } from '../../src/wasix/runtime/tools/wasix-cargo-artifact-contract.mts';
-import { extensionNpmWasixPackageForProduct } from '../../src/extensions/artifacts/packages/tools/extension-registry-packages.mts';
 import {
   WASIX_RUNTIME_NPM_PACKAGE,
   WASIX_RUNTIME_NPM_TARGET,
   WASIX_RUNTIME_PRODUCT,
 } from '../../src/wasix/runtime/tools/wasix-runtime-npm-contract.mts';
+import { registryPackageRows } from './release-artifact-targets.mts';
+import { compareText, loadProducts, releaseOrder } from './release-graph.mts';
 
 export const PUBLICATION_CATALOG_SCHEMA = 'oliphaunt-publication-catalog-v1';
 
@@ -146,7 +146,8 @@ function isSplittableCargoCarrier({ ecosystem, name, product, role }) {
     (SPLITTABLE_CARGO_ROLES.has(role) ||
       (product === 'postgres-tools-native' &&
         role === 'tool-leaf' &&
-        name.startsWith('oliphaunt-tools-')))
+        name.startsWith('oliphaunt-tools-')) ||
+      (product === 'postgres-tools-wasix' && role === 'tool-leaf' && supportsAotPayloadParts(name)))
   );
 }
 

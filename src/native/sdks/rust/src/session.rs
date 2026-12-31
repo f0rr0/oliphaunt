@@ -61,6 +61,7 @@ pub(crate) fn begin_transaction(
     let request = ProtocolRequest::simple_query("BEGIN")?;
     let response = match session.exec_protocol_raw(request) {
         Ok(response) => response,
+        Err(error) if error.rejected_before_execution() => return Err(error),
         Err(error) => {
             // No complete backend response means there is no proof that a
             // second frontend command is safe. Preserve the primary transport
@@ -113,6 +114,7 @@ pub(crate) fn execute_structured_operation(
 ) -> Result<ProtocolResponse> {
     let response = match session.exec_protocol_raw(request) {
         Ok(response) => response,
+        Err(error) if error.rejected_before_execution() => return Err(error),
         Err(error) => {
             transaction_poisoned.store(true, Ordering::SeqCst);
             return Err(error);
@@ -164,6 +166,7 @@ pub(crate) fn execute_transaction_structured_operation(
 
     let response = match session.exec_protocol_raw(request) {
         Ok(response) => response,
+        Err(error) if error.rejected_before_execution() => return Err(error),
         Err(error) => {
             fail_transaction_guard(guard, transaction_poisoned, error.clone());
             return Err(error);

@@ -1,3 +1,4 @@
+export { OperationQueueFullError } from '@oliphaunt/ts-query/internal/operation-budget';
 import NativeOliphaunt from './specs/NativeOliphaunt';
 import { createOliphauntClient } from './client';
 export { directory, applicationData } from './storage';
@@ -7,6 +8,7 @@ export type {
   DatabaseStorage,
   RestoreDestination,
   OpenConfig,
+  AdmissionLimits,
   BrokerOptions,
   RestoreOptions,
   OliphauntDatabase,

@@ -481,15 +481,15 @@ GDAL includes GTiff/VRT and GeoJSON/Shapefile drivers. Shared lifecycle fixtures
 verify GeoTIFF pixel values, dimensions, and SRID, persistent topology, and
 address normalization after creation, restart, and backup/restore.
 
-## Target-Specific PG18.4 Support
+## Target-Specific PG18.6 Support
 
-The generated catalog is a derived view of Oliphaunt-compatible PG18.4
+The generated catalog is a derived view of Oliphaunt-compatible PG18.6
 extension metadata. WASIX, native desktop, and mobile support can differ when
 their artifacts or platform constraints differ. The invariant is strict: a
 public selection surface may advertise only the exact extensions that the
 selected target can actually package and run.
 
-PostgreSQL 18.4 can build `uuid-ossp` only with
+PostgreSQL 18.6 can build `uuid-ossp` only with
 `--with-uuid=bsd`, `--with-uuid=e2fs`, or `--with-uuid=ossp`. Oliphaunt carries
 a first-party portable UUID compatibility source for the e2fs API under
 `src/extensions/contrib/portable-uuid`; the WASIX, Linux/macOS native,

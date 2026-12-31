@@ -3,7 +3,6 @@ import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } fr
 import path from 'node:path';
 import process from 'node:process';
 import { electronReleaseDependencies } from '../../src/examples/tools/example-release-dependencies.mts';
-import { isDefaultExtensionRequirement } from './consumer-compatibility.mts';
 import { exampleCargoReleaseVersionBindings } from './example-cargo-versions.mts';
 import {
   nativeToolsOptionalPackageProducts,
@@ -11,6 +10,7 @@ import {
 } from './release-artifact-targets.mts';
 import {
   buildBoundCompatibilityProducts,
+  isDefaultExtensionRequirement,
   requirePublicSupportTransition,
 } from './release-dependency-plan.mts';
 import {

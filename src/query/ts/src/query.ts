@@ -437,14 +437,35 @@ export type QueryPlan =
       bind(parameterTypeOids: ReadonlyArray<number>): Uint8Array;
     }>;
 
+/** @internal Reserve input before copying. A complete packet replaces its preparation allowance. */
+export type RetainInput = (bytes: number, mode?: 'replace') => void;
+
+// Match TextEncoder without allocating a speculative copy. An unpaired UTF-16
+// surrogate becomes the three-byte replacement character.
+function utf8Length(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const scalar = value.codePointAt(index)!;
+    if (scalar > 0xffff) {
+      bytes += 4;
+      index++;
+    } else {
+      bytes += scalar < 0x80 ? 1 : scalar < 0x800 ? 2 : 3;
+    }
+  }
+  return bytes;
+}
+
 export function planQuery(
   sql: string,
   parameters: ReadonlyArray<QueryParam> = [],
   options: ParameterOptions = {},
+  retain?: RetainInput,
 ): QueryPlan {
-  validateStatementInput(sql, parameters);
+  const count = parameters.length;
+  validateStatementInput(sql, count);
   assertNoTopLevelCopy(sql);
-  const snapshot = Array.from(parameters, snapshotQueryParam);
+  const snapshot = snapshotParameters(parameters, retain, count);
   const encoders =
     options.encoders === undefined ? undefined : Object.freeze({ ...options.encoders });
   const declaredTypeOids = snapshot.map(parameterDeclaredTypeOid);
@@ -452,14 +473,18 @@ export function planQuery(
     const normalized = snapshot.map((parameter, index) =>
       normalizeQueryParam(parameter, declaredTypeOids[index]!, encoders),
     );
-    return {
-      kind: 'complete',
-      input: encodeParseBindExecute(sql, declaredTypeOids, normalized),
-    };
+    retain?.(
+      parseBindExecuteLength(utf8Length(sql), declaredTypeOids.length, normalized),
+      'replace',
+    );
+    return { kind: 'complete', input: encodeParseBindExecute(sql, declaredTypeOids, normalized) };
   }
+  // Keep the original SQL and parameter snapshots until the owner can bind.
+  retain?.(sql.length * 2);
+  const input = describeQuery(sql, declaredTypeOids, retain);
   return {
     kind: 'describe',
-    input: describeQuery(sql, declaredTypeOids),
+    input,
     bind(parameterTypeOids: ReadonlyArray<number>): Uint8Array {
       if (parameterTypeOids.length !== snapshot.length) {
         throw new Error(
@@ -472,6 +497,8 @@ export function planQuery(
       const normalized = snapshot.map((parameter, index) =>
         normalizeQueryParam(parameter, parameterTypeOids[index]!, encoders),
       );
+      // Bind runs on the single executing owner. Its temporary packet is not
+      // queued input. A later submission must never revoke this one's slot.
       return encodeParseBindExecute(sql, parameterTypeOids, normalized);
     },
   };
@@ -493,18 +520,36 @@ export function extendedQuery(
 export function describeQuery(
   sql: string,
   parameterTypeOids: ReadonlyArray<number> = [],
+  retain?: RetainInput,
 ): Uint8Array {
-  validateStatementInput(sql, parameterTypeOids);
-  for (const typeOid of parameterTypeOids) validateTypeOid(typeOid, true);
+  const count = parameterTypeOids.length;
+  validateStatementInput(sql, count);
+  const overhead = 21 + count * 4;
+  retain?.(utf8Length(sql) + overhead);
+  const oids = new Array<number>(count);
+  for (let index = 0; index < count; index++) {
+    const oid = parameterTypeOids[index]!;
+    validateTypeOid(oid, true);
+    oids[index] = oid;
+  }
   const sqlBytes = utf8Encoder.encode(sql);
-  const parseBodyLength = sqlBytes.length + 4 + parameterTypeOids.length * 4;
-  const packet = new ByteWriter(parseBodyLength + 17);
-  writeParse(packet, sqlBytes, parameterTypeOids);
+  const packet = new ByteWriter(sqlBytes.length + overhead);
+  writeParse(packet, sqlBytes, oids);
   packet.message(0x44, 2);
   packet.u8(0x53);
   packet.u8(0);
   packet.message(0x53, 0);
   return packet.finish();
+}
+
+// Share Parse/Bind/Describe/Execute/Sync framing between admission and allocation.
+function parseBindExecuteLength(
+  sqlBytes: number,
+  typeCount: number,
+  parameters: ReadonlyArray<NormalizedParam>,
+): number {
+  const parseBodyBytes = sqlBytes + 4 + typeCount * 4;
+  return parseBodyBytes + bindLength(parameters) + 32;
 }
 
 function encodeParseBindExecute(
@@ -513,9 +558,9 @@ function encodeParseBindExecute(
   parameters: ReadonlyArray<NormalizedParam>,
 ): Uint8Array {
   const sqlBytes = utf8Encoder.encode(sql);
-  const parseBodyLength = sqlBytes.length + 4 + parameterTypeOids.length * 4;
-  const bindBodyLength = bindLength(parameters);
-  const packet = new ByteWriter(parseBodyLength + bindBodyLength + 32);
+  const packet = new ByteWriter(
+    parseBindExecuteLength(sqlBytes.length, parameterTypeOids.length, parameters),
+  );
   writeParse(packet, sqlBytes, parameterTypeOids);
   writeBindExecute(packet, parameters);
   return packet.finish();
@@ -812,18 +857,7 @@ export function parseDescribeResponse(bytes: Uint8Array): DescribeResult {
           break;
         case 0x45: {
           const postgresFailure = parseErrorResponse(body, notices);
-          if (
-            sawParseComplete &&
-            parameterTypeOids !== undefined &&
-            (fields !== undefined || sawNoData)
-          ) {
-            failure ??= withCause(
-              new Error('ErrorResponse arrived after describe completion'),
-              postgresFailure,
-            );
-          } else {
-            failure ??= postgresFailure;
-          }
+          failure ??= postgresFailure;
           sawErrorResponse = true;
           break;
         }
@@ -977,14 +1011,7 @@ function parseOperation<Statement>(
         }
         case 0x45: {
           const postgresFailure = parseErrorResponse(body, notices);
-          if (mode !== 'simple-exec' && completionCount > 0) {
-            failure ??= withCause(
-              new Error('ErrorResponse arrived after statement completion'),
-              postgresFailure,
-            );
-          } else {
-            failure ??= postgresFailure;
-          }
+          failure ??= postgresFailure;
           sawErrorResponse = true;
           break;
         }
@@ -1412,7 +1439,21 @@ function parameterDeclaredTypeOid(parameter: QueryParam): number {
   return 0;
 }
 
-function snapshotQueryParam(parameter: QueryParam): QueryParam {
+// Charge each snapshot slot even for numbers, booleans and null. Capture
+// length once so getters or a custom iterator cannot expand a reserved copy.
+function snapshotParameters(
+  values: readonly unknown[],
+  retain?: (bytes: number) => void,
+  length = values.length,
+): QueryParam[] {
+  if (length !== 0) retain?.(length * Float64Array.BYTES_PER_ELEMENT);
+  const snapshot = new Array<QueryParam>(length);
+  for (let index = 0; index < length; index++)
+    snapshot[index] = snapshotQueryParam(values[index] as QueryParam, retain);
+  return snapshot;
+}
+
+function snapshotQueryParam(parameter: QueryParam, retain?: (bytes: number) => void): QueryParam {
   if (
     parameter === null ||
     typeof parameter === 'string' ||
@@ -1420,6 +1461,7 @@ function snapshotQueryParam(parameter: QueryParam): QueryParam {
     typeof parameter === 'bigint' ||
     typeof parameter === 'boolean'
   ) {
+    if (typeof parameter === 'string') retain?.(parameter.length * 2);
     return parameter;
   }
   if (parameter === undefined) throw new TypeError('query parameters must not be undefined');
@@ -1427,14 +1469,20 @@ function snapshotQueryParam(parameter: QueryParam): QueryParam {
   if (wrapper !== undefined) {
     if (wrapper.format === 'null') return typedNull(wrapper.typeOid);
     if (wrapper.format === 'binary') {
-      return binary(toUint8Array(wrapper.value).slice(), wrapper.typeOid);
+      const bytes = toUint8Array(wrapper.value);
+      retain?.(bytes.byteLength);
+      return binary(bytes.slice(), wrapper.typeOid);
     }
+    retain?.(wrapper.value.length * 2);
     return text(wrapper.value, wrapper.typeOid);
   }
   if (parameter instanceof Date) return new Date(parameter.getTime());
-  if (isQueryBinaryInput(parameter)) return toUint8Array(parameter).slice();
-  if (Array.isArray(parameter))
-    return Array.from(parameter, (value) => snapshotQueryParam(value as QueryParam));
+  if (isQueryBinaryInput(parameter)) {
+    const bytes = toUint8Array(parameter);
+    retain?.(bytes.byteLength);
+    return bytes.slice();
+  }
+  if (Array.isArray(parameter)) return snapshotParameters(parameter, retain);
   if (isPlainRecord(parameter)) {
     let encoded: string | undefined;
     try {
@@ -1447,6 +1495,7 @@ function snapshotQueryParam(parameter: QueryParam): QueryParam {
     }
     if (encoded === undefined)
       throw new TypeError('plain-object query parameters must be JSON-serializable');
+    retain?.(encoded.length * 2);
     return JSON.parse(encoded) as Readonly<Record<string, unknown>>;
   }
   throw new TypeError('query parameter is unsupported; use an explicit parameter helper');
@@ -1471,9 +1520,9 @@ function isQueryBinaryInput(value: unknown): value is QueryBinaryInput {
   return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
 
-function validateStatementInput(sql: string, parameters: { length: number }): void {
-  if (parameters.length > 0x7fff) {
-    throw new Error('extended query supports at most 32767 parameters, got ' + parameters.length);
+function validateStatementInput(sql: string, count: number): void {
+  if (count > 0x7fff) {
+    throw new Error('extended query supports at most 32767 parameters, got ' + count);
   }
   if (sql.includes('\0')) throw new Error('extended query SQL must not contain NUL bytes');
 }
@@ -1879,8 +1928,9 @@ export function assertNoTransactionChain(sql: string): void {
   }
 }
 
-export function structuredSimpleQuery(sql: string): Uint8Array {
+export function structuredSimpleQuery(sql: string, retain?: RetainInput): Uint8Array {
   assertNoTopLevelCopy(sql);
+  retain?.(utf8Length(sql) + 6);
   return simpleQuery(sql);
 }
 

@@ -89,10 +89,16 @@ impl CancellationGate {
             }
         };
         state.active_cancellations = active_cancellations;
-        Ok(CancellationAdmission {
+        drop(state);
+        let mut admission = CancellationAdmission {
             gate: Arc::clone(self),
             target: Some(target),
-        })
+            request: None,
+        };
+        // Capture outside the lifecycle lock, under a counted permit. Even a
+        // failed capture must release that permit before close can continue.
+        admission.request = admission.target().capture_request()?;
+        Ok(admission)
     }
 
     /// Establish the terminal admission cutoff and return transport ownership
@@ -162,14 +168,18 @@ impl From<Option<Arc<dyn EngineCancel>>> for CancellationTarget {
 pub(crate) struct CancellationAdmission {
     gate: Arc<CancellationGate>,
     target: Option<Arc<dyn EngineCancel>>,
+    request: Option<u64>,
 }
 
 impl CancellationAdmission {
-    pub(crate) fn cancel(&self) -> Result<()> {
+    fn target(&self) -> &dyn EngineCancel {
         self.target
             .as_deref()
             .expect("admitted cancellation retains its engine target")
-            .cancel()
+    }
+
+    pub(crate) fn cancel(&self) -> Result<()> {
+        self.target().cancel(self.request)
     }
 }
 

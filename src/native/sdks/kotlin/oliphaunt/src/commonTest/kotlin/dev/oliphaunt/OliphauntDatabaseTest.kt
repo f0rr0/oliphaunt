@@ -240,6 +240,28 @@ class OliphauntDatabaseTest {
     }
 
     @Test
+    fun latePostgresErrorAfterCommandCompleteKeepsDatabaseUsable() = runTest {
+        val response = commandResponse("INSERT 0 1").dropLast(6).toByteArray() +
+            noticeResponse("NOTICE", "before commit") +
+            errorResponse("23503", "deferred constraint violation") +
+            backendMessage('Z', byteArrayOf('I'.code.toByte()))
+        val session = TestSession(response)
+        val database = OliphauntDatabase.open(EngineConfig(), TestEngine(session))
+        val errors = listOf(
+            assertFailsWith<PostgresException> { database.execute("INSERT INTO things VALUES (1)") }.postgresError,
+            assertFailsWith<PostgresException> { database.query("INSERT INTO things VALUES (1)") }.postgresError,
+        )
+        for (error in errors) {
+            assertEquals("23503", error.sqlstate)
+            assertEquals("deferred constraint violation", error.message)
+            assertEquals(listOf("before commit"), error.notices.map(PostgresNotice::message))
+        }
+        assertEquals(2, session.requests.size)
+        assertContentEquals(ByteArray(0), database.backup())
+        database.close()
+    }
+
+    @Test
     fun execAndDescribePreserveStatementShapeAndMetadata() {
         val rowMessages = rowResultMessages("1".encodeToByteArray(), PostgresOid.text)
         val exec =
@@ -1285,6 +1307,111 @@ class OliphauntDatabaseTest {
     }
 
     @Test
+    fun preparationAllowsCancellationAndFailedPreparationPreservesFifo() = runTest {
+        val session = AdmissionOrderSession()
+        val database = OliphauntDatabase.open(EngineConfig(admission = AdmissionLimits(3, 1024)), TestEngine(session))
+        val first = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(1)) }
+        session.awaitFirstRaw()
+        lateinit var successor: Deferred<ByteArray>
+        val failure = IllegalStateException("caller refused to prepare input")
+        val parameters = object : AbstractList<QueryParam>() {
+            override val size: Int
+                get() {
+                    // Run synchronously until the first suspension to detect a held mutex
+                    // without a timed wait or a deadlocked test process.
+                    val cancellation = async(start = CoroutineStart.UNDISPATCHED) { database.cancel() }
+                    assertTrue(cancellation.isCompleted)
+                    successor = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(2)) }
+                    throw failure
+                }
+
+            override fun get(index: Int): QueryParam = error("unreachable")
+        }
+        try {
+            assertSame(failure, runCatching { database.query("SELECT 1", parameters) }.exceptionOrNull())
+            val replacement = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(3)) }
+            assertFalse(successor.isCompleted)
+            assertFalse(replacement.isCompleted)
+            assertEquals(listOf("raw:1", "cancel"), session.events)
+            session.releaseFirstRaw()
+            first.await()
+            successor.await()
+            replacement.await()
+            assertEquals(listOf("raw:1", "cancel", "raw:2", "raw:3"), session.events)
+        } finally {
+            session.releaseFirstRaw()
+            database.close()
+        }
+    }
+
+    @Test
+    fun ordinaryCapacityIsReusableAndDoesNotBlockClose() = runTest {
+        for (closeWhileFull in listOf(false, true)) {
+            for (capacity in listOf(64, 2, 1)) {
+                val session = AdmissionOrderSession()
+                val database = OliphauntDatabase.open(EngineConfig(admission = if (capacity == 64) null else AdmissionLimits(capacity, 8)), TestEngine(session))
+                val first = async(start = CoroutineStart.UNDISPATCHED) {
+                    database.execProtocolRaw(byteArrayOf(1))
+                }
+                session.awaitFirstRaw()
+                val pending = List(capacity - 1) {
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        database.execProtocolRaw(byteArrayOf(2))
+                    }
+                }
+                val failure = runCatching { database.execProtocolRaw(byteArrayOf(3)) }.exceptionOrNull()
+                assertTrue(assertNotNull(failure).message.orEmpty().contains("operation queue is full"))
+                assertFailsWith<OliphauntException> { database.transaction { error("saturated BEGIN") } }
+                val closing = if (closeWhileFull) async(start = CoroutineStart.UNDISPATCHED) { database.close() } else null
+                session.releaseFirstRaw()
+                assertContentEquals(byteArrayOf(1), first.await())
+                pending.forEach { assertContentEquals(byteArrayOf(2), it.await()) }
+                if (closing != null) {
+                    closing.await()
+                } else {
+                    assertContentEquals(byteArrayOf(3), database.execProtocolRaw(byteArrayOf(3)))
+                    database.close()
+                }
+                assertEquals("close", session.events.last())
+            }
+        }
+    }
+
+    @Test
+    fun beginRejectsSaturatedAdmissionWithoutPinningDatabase() = runTest {
+        for (limits in listOf(AdmissionLimits(1, 1024), AdmissionLimits(2, 1))) {
+            val session = AdmissionOrderSession()
+            val database = OliphauntDatabase.open(EngineConfig(admission = limits), TestEngine(session))
+            val first = async(start = CoroutineStart.UNDISPATCHED) { database.execProtocolRaw(byteArrayOf(1)) }
+            session.awaitFirstRaw()
+            var called = false
+            val failure = runCatching { database.transaction { called = true } }.exceptionOrNull()
+            assertTrue(assertNotNull(failure).message.orEmpty().contains("queue is full"))
+            assertFalse(called)
+            assertEquals(listOf("raw:1"), session.events)
+            database.cancel()
+            session.releaseFirstRaw()
+            first.await()
+            assertEquals(7, database.transaction { 7 })
+            database.close()
+        }
+    }
+
+    @Test
+    fun configuredTransactionReleasesBeginBeforeSequentialWorkAndRollback() = runTest {
+        val session = TestSession(commandResponse("UPDATE 1"))
+        val database = OliphauntDatabase.open(EngineConfig(admission = AdmissionLimits(1, 1)), TestEngine(session))
+        database.transaction { transaction ->
+            transaction.execute("UPDATE things SET value = 1")
+            transaction.execute("UPDATE things SET value = 2")
+            transaction.rollback()
+        }
+        assertEquals(listOf("BEGIN", "ROLLBACK"), session.simpleQueries())
+        assertEquals(7, database.transaction { 7 })
+        database.close()
+    }
+
+    @Test
     fun queuedBackupSkipsNativeCallAfterPredecessorPoisonsDatabase() = runTest {
         val session = AdmissionOrderSession(failFirstRaw = true)
         val database = OliphauntDatabase.open(EngineConfig(), TestEngine(session))
@@ -1462,7 +1589,7 @@ class OliphauntDatabaseTest {
     @Test
     fun rawStreamCallbackRejectsSameHandleReentryButAllowsCancellation() = runTest {
         val session = TestSession(commandResponse("OK"))
-        val database = OliphauntDatabase.open(EngineConfig(), TestEngine(session))
+        val database = OliphauntDatabase.open(EngineConfig(admission = AdmissionLimits(1, 1)), TestEngine(session))
         val failures = mutableListOf<Deferred<Throwable?>>()
         lateinit var cancellation: Deferred<Throwable?>
 
@@ -1773,12 +1900,6 @@ class OliphauntDatabaseTest {
                     backendMessage('C', cstrings("UPDATE 2")) +
                     backendMessage('1', ByteArray(0)) +
                     backendMessage('Z', byteArrayOf('I'.code.toByte())),
-                backendMessage('1', ByteArray(0)) +
-                    backendMessage('2', ByteArray(0)) +
-                    backendMessage('n', ByteArray(0)) +
-                    backendMessage('C', cstrings("UPDATE 1")) +
-                    errorResponse("22000", "late") +
-                    backendMessage('Z', byteArrayOf('I'.code.toByte())),
             )
         cases.forEach { bytes -> assertFailsWith<OliphauntException> { parseCommandResponse(bytes) } }
         val postgres =
@@ -1851,9 +1972,6 @@ class OliphauntDatabaseTest {
                     backendMessage('n', ByteArray(0)) +
                     backendMessage('3', ByteArray(0)) +
                     simpleCommandResponse("SELECT 0"),
-                commandResponse("SELECT 0").dropLast(6).toByteArray() +
-                    errorResponse("22000", "late") +
-                    backendMessage('Z', byteArrayOf('I'.code.toByte())),
             )
         adversarial.forEach { response ->
             assertFailsWith<OliphauntException> { parseQueryResponse(response) }
@@ -1883,7 +2001,9 @@ class OliphauntDatabaseTest {
             completeDescription +
                 errorResponse("22000", "late") +
                 backendMessage('Z', byteArrayOf('I'.code.toByte()))
-        assertFailsWith<OliphauntException> { parseDescribeResponse(lateError) }
+        val error = assertFailsWith<PostgresException> { parseDescribeResponse(lateError) }.postgresError
+        assertEquals("22000", error.sqlstate)
+        assertEquals("late", error.message)
 
         val unsolicitedClose =
             backendMessage('1', ByteArray(0)) +
@@ -1949,7 +2069,7 @@ class OliphauntDatabaseTest {
     }
 }
 
-private class TestEngine(
+internal class TestEngine(
     private val session: OliphauntSession,
 ) : OliphauntEngine {
     var openedConfig: EngineConfig? = null
@@ -2081,7 +2201,7 @@ private class TestSession(
     }
 }
 
-private class AdmissionOrderSession(
+internal class AdmissionOrderSession(
     private val blockClose: Boolean = false,
     private val blockCancel: Boolean = false,
     private val failFirstRaw: Boolean = false,

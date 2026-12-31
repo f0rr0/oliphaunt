@@ -36,8 +36,17 @@ if (mode === 'prepare') {
   const root = repo;
   const config = JSON.parse(readFileSync(path.join(repo, 'graph.json'), 'utf8')).products.alpha;
   assert.equal(historyCommit(root, 'beta-v7.0.0'), historyCommit(root, 'refs/tags/beta-v7.0.0'));
-  // The staged addon tag is now latest. Only beta's direct pin keeps the
-  // earlier shared commit in the bounded history snapshot.
+  const frozen = parseTagRefs(readFileSync(path.join(repo, 'tag-refs'), 'utf8')).get(
+    'refs/tags/beta-v8.0.0',
+  );
+  for (const ref of ['beta-v8.0.0', 'refs/tags/beta-v8.0.0', frozen]) {
+    assert.equal(historyCommit(root, ref), frozen);
+    assert.equal(historyFile(root, ref, 'blue/VERSION'), '8.0.0');
+  }
+  // This annotated tag is reached only through a published consumer.
+  assert.equal(historyFile(root, 'addon-v0.5.0', 'blue/VERSION'), '7.0.0');
+  assert.deepEqual(historyManifest(root, 'addon-v0.5.0'), { red: '1.0.0', blue: '7.0.0' });
+  assert.throws(() => historyFile(root, 'addon-v0.4.0', 'blue/VERSION'), /does not include ref/);
   const tags = {
     refs: parseTagRefs(readFileSync(path.join(repo, 'tag-refs'), 'utf8')),
     commits: parseTagCommits(readFileSync(path.join(repo, 'tag-commits'), 'utf8')),

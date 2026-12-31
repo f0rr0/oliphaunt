@@ -74,7 +74,7 @@ tasks:
       set -e
       bash ../../../tools/dev/bun.sh test --cwd src/wasix/node-addon ./tools/detect-linux-libc.test.mts ./tools/package-contract.test.mts ../../../tools/packaging/local-npm-tarball.test.mts
       bash tools/package-platform.test.sh
-      cargo test --manifest-path Cargo.toml --locked --no-default-features --features extensions,test-noop --lib
+      cargo test --manifest-path Cargo.toml --locked --no-default-features --features extensions,tools,test-noop --lib
     env:
       CARGO_TARGET_DIR: "../../../target"
     inputs:
@@ -98,7 +98,7 @@ tasks:
       - target: cargo-sources
         cacheStrategy: hash
     tags: ["quality", "static", "requires-rust"]
-    command: "cargo clippy -p oliphaunt-wasix-napi --all-targets --locked -- -D warnings"
+    command: "cargo clippy -p oliphaunt-wasix-napi --all-targets --locked --features extensions,tools -- -D warnings"
     env:
       CARGO_TARGET_DIR: "target"
     inputs: ["/src/wasix/node-addon/**/*.rs","/src/wasix/node-addon/Cargo.toml","/clippy.toml","@group(cargo-workspace)"]
@@ -129,8 +129,6 @@ tasks:
       - "/src/wasix/node-addon/packages/**/*"
       - "/src/wasix/node-addon/src/**/*"
       - "/src/wasix/node-addon/tools/build-native.sh"
-      - "/src/wasix/node-addon/tools/prepare-macos-wasmer.mts"
-      - "/src/wasix/node-addon/tools/wasmer-macos-compact-unwind.patch"
       - "/src/wasix/node-addon/tools/native-build-data.mts"
       - "/src/wasix/node-addon/tools/workspace-runtime-contract.mts"
       - "/src/wasix/node-addon/tools/check-build-inputs.mts"

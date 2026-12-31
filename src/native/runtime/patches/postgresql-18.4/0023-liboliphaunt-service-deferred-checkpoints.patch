@@ -1,0 +1,18 @@
+From: Sid Jain <sid_26@outlook.com>
+Subject: [PATCH] Service embedded checkpoints outside transactions before readiness
+
+diff --git a/src/backend/tcop/postgres.c b/src/backend/tcop/postgres.c
+--- a/src/backend/tcop/postgres.c
++++ b/src/backend/tcop/postgres.c
+@@ -5494,6 +5494,11 @@
+ 						(errcode(ERRCODE_PROTOCOL_VIOLATION),
+ 						 errmsg("invalid frontend message type %d",
+ 								firstchar)));
+ 		}
++#ifdef OLIPHAUNT_EMBEDDED
++		/* Once per completed input, never on re-entry after ERROR. */
++		if (send_ready_for_query && !IsTransactionOrTransactionBlock())
++			OliphauntPerformDeferredCheckpoint();
++#endif
+ 	}							/* end of input-reading loop */
+ }

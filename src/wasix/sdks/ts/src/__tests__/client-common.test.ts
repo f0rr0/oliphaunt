@@ -124,13 +124,43 @@ describe('WASIX shared client orchestration', () => {
     );
   });
 
+  it('checks the restore byte ceiling before accessing entries or creating a Worker', async () => {
+    const bytes = [1, 2];
+    const read = vi.fn(() => 1);
+    Object.defineProperty(bytes, '0', { get: read });
+    const worker = vi.fn(() => new FakeWorkerPort());
+    const storage = indexedDB('too-large');
+    const policy = { archiveLimits: { maxArchiveBytes: 1 } };
+    for (const operation of [
+      restoreWasix(storage, bytes, undefined, policy),
+      restoreWasixWithWorker(worker, storage, bytes, undefined, policy),
+    ]) {
+      await expect(operation).rejects.toMatchObject({
+        code: 'archive-limit',
+        commitState: 'unchanged',
+        message: expect.stringContaining('maxArchiveBytes (observed 2, maximum 1)'),
+      });
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(worker).not.toHaveBeenCalled();
+  });
+
   it('runs Worker restore without detaching caller bytes', async () => {
     const port = new FakeWorkerPort();
     const bytes = Uint8Array.of(1, 2, 3);
-    const restoring = restoreWasixWithWorker(() => port, indexedDB('restore-target'), bytes);
+    const policy = { archiveLimits: { maxEntries: 3 } };
+    const restoring = restoreWasixWithWorker(
+      () => port,
+      indexedDB('restore-target'),
+      bytes,
+      undefined,
+      policy,
+    );
+    policy.archiveLimits.maxEntries = 9;
     const request = port.requests[0];
     expect(request?.message).toMatchObject({ method: 'restore' });
     if (request?.message.method !== 'restore') throw new Error('restore request was not posted');
+    expect(request.message.limits?.maxEntries).toBe(3);
     expect(request.message.bytes).toEqual(bytes);
     expect(request.message.bytes).not.toBe(bytes);
     expect(request.transfer).toEqual([request.message.bytes.buffer]);

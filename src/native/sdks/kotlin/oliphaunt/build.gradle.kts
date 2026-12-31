@@ -58,19 +58,28 @@ abstract class CheckMavenPublicationContractTask : DefaultTask() {
     }
 }
 
+// React Native includes this module without the Kotlin root build. Resolve
+// Spotless here using its Maven Central implementation in both builds.
+buildscript {
+    dependencies {
+        classpath(libs.spotless.plugin)
+    }
+}
+
 plugins {
     id("com.android.library")
     alias(libs.plugins.detekt)
     id("org.jetbrains.kotlin.multiplatform")
     alias(libs.plugins.kover)
     alias(libs.plugins.maven.publish)
-    id("com.diffplug.spotless")
 }
+
+apply(plugin = "com.diffplug.spotless")
 
 group = providers.gradleProperty("GROUP").orElse("dev.oliphaunt").get()
 version = providers.gradleProperty("VERSION_NAME").orElse("0.0.0").get()
 
-spotless {
+configure<com.diffplug.gradle.spotless.SpotlessExtension> {
     kotlin {
         target("src/**/*.kt", "../tests/public-api-consumer/src/**/*.kt")
         ktlint().editorConfigOverride(mapOf("ktlint_standard_property-naming" to "disabled"))

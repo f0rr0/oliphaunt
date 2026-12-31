@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 cd "$root"
-run_id= sha= release= required_job= target= all=false
+run_id='' sha='' release='' required_job='' target='' all=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --all-targets) all=true; shift ;;
@@ -70,5 +70,12 @@ else
     bash .github/scripts/download-build-artifacts.sh CI "$sha" "$payload/target/oliphaunt-wasix/aot/$triple" "${download_args[@]}" --artifact "$artifact"
     install_args+=(--target-triple "$triple")
   done <<<"$rows"
+  if [[ "$rows" = *x86_64-pc-windows-msvc* ]]; then
+    # The downloader replaces the destination tree. Stage outside the checkout
+    # and promote only the verified generated directories with the AOT payload.
+    bash .github/scripts/download-build-artifacts.sh CI "$sha" "$payload" "${download_args[@]}" --artifact liboliphaunt-wasix-windows-engine
+    crates="$(tools/dev/bun.sh src/wasix/runtime/engine/package.mts --verify-download "$payload" "$sha")"
+    install_args+=(--windows-engine-crates "$crates")
+  fi
 fi
 cargo run --quiet --locked -p xtask -- assets import-download "${install_args[@]}"

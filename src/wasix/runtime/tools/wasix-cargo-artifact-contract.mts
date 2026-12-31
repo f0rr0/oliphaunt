@@ -1,4 +1,5 @@
 import { compareText } from '../../../../tools/release/release-graph.mts';
+import { ENGINE_CARGO_PACKAGES } from '../engine/contract.mts';
 
 export const WASIX_CARGO_ARTIFACT_SCHEMA = 'oliphaunt-liboliphaunt-wasix-cargo-artifacts-v2';
 export const EXTENSION_PORTABLE_TARGET = 'wasix-portable';
@@ -83,6 +84,16 @@ export const AOT_TARGET_TRIPLES = {
   'windows-x64-msvc': 'x86_64-pc-windows-msvc',
 };
 
+// Only the Windows V8 runtime and tools carriers support reconstructing split
+// payloads in the generated build script. Keep the registry identities above.
+const SPLIT_AOT_TARGET = 'windows-x64-msvc';
+export function supportsAotPayloadParts(name, target = AOT_TARGET_TRIPLES[SPLIT_AOT_TARGET]) {
+  return (
+    target === AOT_TARGET_TRIPLES[SPLIT_AOT_TARGET] &&
+    (name === AOT_PACKAGES[SPLIT_AOT_TARGET] || name === TOOLS_AOT_PACKAGES[SPLIT_AOT_TARGET])
+  );
+}
+
 // crates.io limits package names to 64 characters. Extension AOT carriers can
 // be split into `-part-NNN` crates, so their stable parent names must leave
 // nine characters of headroom. These aliases are package identities only;
@@ -105,7 +116,9 @@ export const AOT_TARGET_CFGS = {
 };
 
 export function publicCargoPackageNames() {
-  return [RUNTIME_PACKAGE, ...Object.values(AOT_PACKAGES)].sort(compareText);
+  return [RUNTIME_PACKAGE, ...Object.values(AOT_PACKAGES), ...ENGINE_CARGO_PACKAGES].sort(
+    compareText,
+  );
 }
 
 export function publicAotCargoDependencies() {
