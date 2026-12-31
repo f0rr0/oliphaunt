@@ -1,6 +1,6 @@
 {
   "name": "@oliphaunt/wasix-tools",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "Optional in-process PostgreSQL pg_dump and psql runners for Oliphaunt WASIX.",
   "license": "MIT",
   "type": "module",
@@ -20,8 +20,8 @@
   },
   "oliphaunt": {
     "runtimeProduct": "liboliphaunt-wasix",
-    "runtimeVersion": "0.3.2",
-    "wasixSdkVersion": "0.2.2"
+    "runtimeVersion": "0.4.0",
+    "wasixSdkVersion": "0.3.0"
   },
   "exports": {
     ".": {
