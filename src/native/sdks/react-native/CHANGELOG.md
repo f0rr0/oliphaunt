@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-react-native-v0.3.3...oliphaunt-react-native-v0.4.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** harden ownership and expose resource budgets ([#218](https://github.com/f0rr0/oliphaunt/issues/218))
+
+### Features
+
+* **runtime:** harden ownership and expose resource budgets ([#218](https://github.com/f0rr0/oliphaunt/issues/218)) ([0e181e5](https://github.com/f0rr0/oliphaunt/commit/0e181e55918f0ec8c2ee35330e62d913827228b8))
+
+
+### Bug Fixes
+
+* **ios:** normalize synthetic directory timestamps in app archives ([#318](https://github.com/f0rr0/oliphaunt/issues/318)) ([a587f1d](https://github.com/f0rr0/oliphaunt/commit/a587f1d74f86dae46cf360f8940ac98afdd7998b))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @oliphaunt/ts-query bumped from 0.1.1 to 0.2.0
+* Require oliphaunt-swift@0.10.0 for the default extension install.
+* Require oliphaunt-kotlin@0.4.0 for the default extension install.
+
 ## [0.3.3](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-react-native-v0.3.2...oliphaunt-react-native-v0.3.3) (2026-12-17)
 
 

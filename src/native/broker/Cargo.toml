@@ -1,6 +1,6 @@
 [package]
 name = "oliphaunt-broker"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.96"
 description = "Oliphaunt broker helper process for process-isolated embedded PostgreSQL."
@@ -15,8 +15,8 @@ name = "oliphaunt-broker"
 path = "src/main.rs"
 
 [dependencies]
-liboliphaunt-native-bindings = { path = "../rust-bindings", version = "0.2.1" }
-oliphaunt-query = { path = "../../query/rust", version = "0.1.1" }
+liboliphaunt-native-bindings = { path = "../rust-bindings", version = "0.3.0" }
+oliphaunt-query = { path = "../../query/rust", version = "0.2.0" }
 getrandom = "0.3"
 
 [target.'cfg(unix)'.dev-dependencies]

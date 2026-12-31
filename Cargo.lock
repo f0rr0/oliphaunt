@@ -2543,7 +2543,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "liboliphaunt-native-bindings"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fs2",
  "getrandom 0.3.4",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "liboliphaunt-wasix-aot-aarch64-apple-darwin"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "liboliphaunt-wasix-aot-aarch64-unknown-linux-gnu"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "liboliphaunt-wasix-aot-x86_64-pc-windows-msvc"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "liboliphaunt-wasix-aot-x86_64-unknown-linux-gnu"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "liboliphaunt-wasix-portable"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-broker"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -3223,7 +3223,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-build"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -3233,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-icu"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "sha2 0.10.9",
  "tar",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-pgwire-server"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3326,18 +3326,18 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-query"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "oliphaunt-tools"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "oliphaunt-virtual-fs"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3368,7 +3368,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix-napi"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "liboliphaunt-wasix-portable",
  "napi",
@@ -3443,14 +3443,14 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix-tools"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "oliphaunt-wasix-tools-aot-aarch64-apple-darwin"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix-tools-aot-aarch64-unknown-linux-gnu"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3466,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix-tools-aot-x86_64-pc-windows-msvc"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3474,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasix-tools-aot-x86_64-unknown-linux-gnu"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3482,7 +3482,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasmer"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "corosensei",
@@ -3522,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasmer-journal"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3548,11 +3548,11 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasmer-v8-windows-x64-msvc"
-version = "0.3.3"
+version = "0.4.0"
 
 [[package]]
 name = "oliphaunt-wasmer-wasix"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3640,7 +3640,7 @@ dependencies = [
 
 [[package]]
 name = "oliphaunt-wasmer-wasix-types"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",

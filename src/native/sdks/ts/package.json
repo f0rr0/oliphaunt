@@ -1,6 +1,6 @@
 {
   "name": "@oliphaunt/ts",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "TypeScript SDK for Oliphaunt on Node.js, Bun, and Deno.",
   "license": "MIT",
   "type": "module",
@@ -14,14 +14,14 @@
   },
   "homepage": "https://oliphaunt.dev",
   "oliphaunt": {
-    "liboliphauntVersion": "0.3.4",
-    "brokerVersion": "0.3.2",
-    "nodeDirectAddonVersion": "0.2.2",
+    "liboliphauntVersion": "0.4.0",
+    "brokerVersion": "0.4.0",
+    "nodeDirectAddonVersion": "0.3.0",
     "nodeDirectAddon": "oliphaunt-node-direct",
     "brokerHelper": "oliphaunt-broker"
   },
   "dependencies": {
-    "@oliphaunt/ts-query": "0.1.1"
+    "@oliphaunt/ts-query": "0.2.0"
   },
   "optionalDependencies": {
     "@oliphaunt/broker-darwin-arm64": "workspace:*",

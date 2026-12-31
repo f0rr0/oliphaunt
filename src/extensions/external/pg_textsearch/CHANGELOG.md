@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-extension-pg-textsearch-v0.4.0...oliphaunt-extension-pg-textsearch-v0.5.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** harden ownership and expose resource budgets ([#218](https://github.com/f0rr0/oliphaunt/issues/218))
+* replace exact host support liboliphaunt-native@0.3.4 with liboliphaunt-native@0.4.0; liboliphaunt-wasix@0.3.3 with liboliphaunt-wasix@0.4.0
+
+### Features
+
+* **runtime:** harden ownership and expose resource budgets ([#218](https://github.com/f0rr0/oliphaunt/issues/218)) ([0e181e5](https://github.com/f0rr0/oliphaunt/commit/0e181e55918f0ec8c2ee35330e62d913827228b8))
+
+
+### Bug Fixes
+
+* align the supported runtime versions
+
 ## [0.4.0](https://github.com/f0rr0/oliphaunt/compare/oliphaunt-extension-pg-textsearch-v0.3.2...oliphaunt-extension-pg-textsearch-v0.4.0) (2026-12-17)
 
 
