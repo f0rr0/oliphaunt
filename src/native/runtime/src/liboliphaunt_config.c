@@ -13,7 +13,7 @@
 
 static int path_exists(const char *path) {
     struct stat st;
-    return path != NULL && stat(path, &st) == 0;
+    return path != NULL && oliphaunt_stat(path, &st) == 0;
 }
 
 char *oliphaunt_dup_config_string(const char *value, const char *fallback) {

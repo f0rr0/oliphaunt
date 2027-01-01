@@ -4,6 +4,16 @@
 #include "../include/oliphaunt.h"
 #include "liboliphaunt_platform.h"
 
+#ifdef _WIN32
+static inline int oliphaunt_stat(const char *path, struct _stat64 *st) {
+    return oliphaunt_stat64_utf8(path, st);
+}
+#define oliphaunt_lstat oliphaunt_stat
+#else
+#define oliphaunt_stat stat
+#define oliphaunt_lstat lstat
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
