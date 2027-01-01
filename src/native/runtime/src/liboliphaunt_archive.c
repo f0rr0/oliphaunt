@@ -592,7 +592,7 @@ static int validate_restored_backup_manifest(OliphauntHandle *handle, const char
     }
     int reparse = oliphaunt_path_is_reparse_point(path);
     struct stat st;
-    if (lstat(path, &st) != 0) {
+    if (oliphaunt_lstat(path, &st) != 0) {
         char message[1024];
         if (errno == ENOENT) {
             snprintf(message, sizeof(message), "physical archive is missing required manifest %s", path);
@@ -673,7 +673,7 @@ static int validate_restored_pgdata(OliphauntHandle *handle, const char *staging
         }
         struct stat st;
         int ok = oliphaunt_path_is_reparse_point(path) == 0 &&
-                 lstat(path, &st) == 0 &&
+                 oliphaunt_lstat(path, &st) == 0 &&
                  S_ISDIR(st.st_mode);
         free(path);
         if (!ok) {
@@ -696,7 +696,7 @@ static int validate_restored_pgdata(OliphauntHandle *handle, const char *staging
         }
         struct stat st;
         int reparse = oliphaunt_path_is_reparse_point(path);
-        int ok = reparse == 0 && lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+        int ok = reparse == 0 && oliphaunt_lstat(path, &st) == 0 && S_ISREG(st.st_mode);
         if (ok && strcmp(required_files[i], "pgdata/backup_label") == 0 && st.st_size == 0) {
             ok = 0;
         }
@@ -768,7 +768,7 @@ static char *unique_sibling_path_c(const char *target_root, const char *suffix) 
 
 static int validate_restore_destination(OliphauntHandle *handle, const char *target_root) {
     struct stat st;
-    if (lstat(target_root, &st) == 0) {
+    if (oliphaunt_lstat(target_root, &st) == 0) {
         if (S_ISDIR(st.st_mode)) {
             int empty = oliphaunt_directory_is_empty(target_root);
             if (empty > 0) {
@@ -796,7 +796,7 @@ static int validate_restore_destination(OliphauntHandle *handle, const char *tar
 
 static int publish_restore_without_replacement(OliphauntHandle *handle, const char *staging_root, const char *target_root) {
     struct stat st;
-    if (lstat(target_root, &st) == 0) {
+    if (oliphaunt_lstat(target_root, &st) == 0) {
         if (validate_restore_destination(handle, target_root) != 0) {
             return -1;
         }
@@ -813,7 +813,15 @@ static int publish_restore_without_replacement(OliphauntHandle *handle, const ch
         return -1;
     }
 #ifdef _WIN32
-    if (!MoveFileExA(staging_root, target_root, MOVEFILE_WRITE_THROUGH)) {
+    wchar_t *wide_staging = oliphaunt_utf8_to_wide_dup(staging_root);
+    wchar_t *wide_target = oliphaunt_utf8_to_wide_dup(target_root);
+    BOOL moved = FALSE;
+    if (wide_staging != NULL && wide_target != NULL) {
+        moved = MoveFileExW(wide_staging, wide_target, MOVEFILE_WRITE_THROUGH);
+    }
+    free(wide_target);
+    free(wide_staging);
+    if (!moved) {
         set_error(handle, "publish restored root failed");
         return -1;
     }

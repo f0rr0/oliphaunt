@@ -123,12 +123,19 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
         set_error(handle, "out of memory preparing backup directory scan");
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    wchar_t *wide_pattern = oliphaunt_utf8_to_wide_dup(pattern);
     free(pattern);
+    if (wide_pattern == NULL) {
+        set_error(handle, "could not encode backup directory path");
+        return -1;
+    }
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(wide_pattern, &data);
+    DWORD find_error = GetLastError();
+    free(wide_pattern);
     if (find == INVALID_HANDLE_VALUE) {
         char message[1024];
-        snprintf(message, sizeof(message), "read directory %s for backup: Windows error %lu", path, GetLastError());
+        snprintf(message, sizeof(message), "read directory %s for backup: Windows error %lu", path, find_error);
         set_error(handle, message);
         return -1;
     }
@@ -136,7 +143,7 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
     size_t len = 0;
     size_t cap = 0;
     do {
-        if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) {
+        if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) {
             continue;
         }
         if (len == cap) {
@@ -154,7 +161,7 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
             items = grown;
             cap = next;
         }
-        items[len] = strdup(data.cFileName);
+        items[len] = oliphaunt_wide_to_utf8_dup(data.cFileName);
         if (items[len] == NULL) {
             FindClose(find);
             for (size_t i = 0; i < len; i++) {
@@ -165,7 +172,7 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
             return -1;
         }
         len++;
-    } while (FindNextFileA(find, &data));
+    } while (FindNextFileW(find, &data));
     DWORD error = GetLastError();
     FindClose(find);
     if (error != ERROR_NO_MORE_FILES) {
@@ -674,7 +681,7 @@ static int append_pgdata_entry(OliphauntByteBuffer *archive, OliphauntHandle *ha
         return -1;
     }
     struct stat st;
-    if (lstat(source, &st) != 0) {
+    if (oliphaunt_lstat(source, &st) != 0) {
         char message[1024];
         snprintf(message, sizeof(message), "stat %s for physical backup: %s", source, strerror(errno));
         free(source);
@@ -721,7 +728,7 @@ static int append_pgdata_entry(OliphauntByteBuffer *archive, OliphauntHandle *ha
 
 int oliphaunt_archive_append_pgdata_tree(OliphauntByteBuffer *archive, OliphauntHandle *handle, const char *pgdata) {
     struct stat st;
-    if (lstat(pgdata, &st) != 0) {
+    if (oliphaunt_lstat(pgdata, &st) != 0) {
         char message[1024];
         snprintf(message, sizeof(message), "stat PGDATA %s for physical backup: %s", pgdata, strerror(errno));
         set_error(handle, message);
@@ -746,7 +753,7 @@ int oliphaunt_archive_append_pg_control(OliphauntByteBuffer *archive, OliphauntH
         return -1;
     }
     struct stat st;
-    if (lstat(source, &st) != 0 || oliphaunt_path_is_reparse_point(source) > 0 || !S_ISREG(st.st_mode)) {
+    if (oliphaunt_lstat(source, &st) != 0 || oliphaunt_path_is_reparse_point(source) > 0 || !S_ISREG(st.st_mode)) {
         char message[1024];
         snprintf(message, sizeof(message), "physical backup pg_control %s is not a concrete regular file", source);
         set_error(handle, message);
@@ -867,7 +874,7 @@ static int append_required_wal_segment(void *raw_context, const char *wal_file) 
     }
     struct stat st;
     int reparse = oliphaunt_path_is_reparse_point(source);
-    if (lstat(source, &st) != 0 || reparse > 0 || !S_ISREG(st.st_mode) ||
+    if (oliphaunt_lstat(source, &st) != 0 || reparse > 0 || !S_ISREG(st.st_mode) ||
         st.st_size < 0 || (uint64_t)st.st_size != context->wal_segment_size) {
         char message[1024];
         snprintf(
@@ -900,7 +907,7 @@ int oliphaunt_archive_append_wal_range(
         return -1;
     }
     struct stat st;
-    if (lstat(pg_wal, &st) != 0) {
+    if (oliphaunt_lstat(pg_wal, &st) != 0) {
         char message[1024];
         snprintf(message, sizeof(message), "stat pg_wal %s for physical backup: %s", pg_wal, strerror(errno));
         set_error(handle, message);

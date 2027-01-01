@@ -43,19 +43,24 @@ static bool oliphaunt_is_path_separator(char value) {
 
 int oliphaunt_path_exists(const char *path) {
     struct stat st;
-    return path != NULL && stat(path, &st) == 0;
+    return path != NULL && oliphaunt_stat(path, &st) == 0;
 }
 
 int oliphaunt_path_is_directory(const char *path) {
     struct stat st;
-    return path != NULL && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return path != NULL && oliphaunt_stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 int oliphaunt_path_is_reparse_point(const char *path) {
 #ifdef _WIN32
-    DWORD attributes = GetFileAttributesA(path);
+    wchar_t *wide_path = oliphaunt_utf8_to_wide_dup(path);
+    if (wide_path == NULL) {
+        return -1;
+    }
+    DWORD attributes = GetFileAttributesW(wide_path);
+    DWORD error = GetLastError();
+    free(wide_path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-        DWORD error = GetLastError();
         errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
         return -1;
     }
@@ -110,28 +115,33 @@ char *oliphaunt_runtime_icu_data_dir(const char *runtime_dir) {
 static char *oliphaunt_loaded_library_path_dup(void) {
 #ifdef _WIN32
     HMODULE module = NULL;
-    if (!GetModuleHandleExA(
+    if (!GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            (LPCSTR)&oliphaunt_loaded_library_path_dup,
+            (LPCWSTR)&oliphaunt_loaded_library_path_dup,
             &module)) {
         return NULL;
     }
 
     DWORD capacity = MAX_PATH;
     for (;;) {
-        char *buffer = (char *)malloc((size_t)capacity + 1);
+        wchar_t *buffer = (wchar_t *)malloc(((size_t)capacity + 1) * sizeof(wchar_t));
         if (buffer == NULL) {
             return NULL;
         }
-        DWORD written = GetModuleFileNameA(module, buffer, capacity);
+        DWORD written = GetModuleFileNameW(module, buffer, capacity);
         if (written == 0) {
             free(buffer);
             return NULL;
         }
         if (written < capacity) {
-            buffer[written] = '\0';
-            char *resolved = realpath(buffer, NULL);
+            buffer[written] = L'\0';
+            char *utf8 = oliphaunt_wide_to_utf8_dup(buffer);
             free(buffer);
+            if (utf8 == NULL) {
+                return NULL;
+            }
+            char *resolved = realpath(utf8, NULL);
+            free(utf8);
             return resolved;
         }
         free(buffer);
@@ -335,32 +345,40 @@ int oliphaunt_path_is_filesystem_root(const char *path) {
         return -1;
     }
 #ifdef _WIN32
-    DWORD full_capacity = GetFullPathNameA(path, 0, NULL, NULL);
+    wchar_t *wide_path = oliphaunt_utf8_to_wide_dup(path);
+    if (wide_path == NULL) {
+        return -1;
+    }
+    DWORD full_capacity = GetFullPathNameW(wide_path, 0, NULL, NULL);
     if (full_capacity == 0) {
+        free(wide_path);
         return -1;
     }
-    char *full = (char *)malloc((size_t)full_capacity + 1);
-    char *volume = (char *)malloc((size_t)full_capacity + 1);
+    wchar_t *full = (wchar_t *)malloc(((size_t)full_capacity + 1) * sizeof(wchar_t));
+    wchar_t *volume = (wchar_t *)malloc(((size_t)full_capacity + 1) * sizeof(wchar_t));
     if (full == NULL || volume == NULL) {
+        free(wide_path);
         free(full);
         free(volume);
         return -1;
     }
-    if (GetFullPathNameA(path, full_capacity + 1, full, NULL) == 0 ||
-        !GetVolumePathNameA(full, volume, full_capacity + 1)) {
+    BOOL ok = GetFullPathNameW(wide_path, full_capacity + 1, full, NULL) != 0 &&
+              GetVolumePathNameW(full, volume, full_capacity + 1);
+    free(wide_path);
+    if (!ok) {
         free(full);
         free(volume);
         return -1;
     }
-    size_t full_len = strlen(full);
-    size_t volume_len = strlen(volume);
-    while (full_len > 0 && oliphaunt_is_path_separator(full[full_len - 1])) {
-        full[--full_len] = '\0';
+    size_t full_len = wcslen(full);
+    size_t volume_len = wcslen(volume);
+    while (full_len > 0 && (full[full_len - 1] == L'/' || full[full_len - 1] == L'\\')) {
+        full[--full_len] = L'\0';
     }
-    while (volume_len > 0 && oliphaunt_is_path_separator(volume[volume_len - 1])) {
-        volume[--volume_len] = '\0';
+    while (volume_len > 0 && (volume[volume_len - 1] == L'/' || volume[volume_len - 1] == L'\\')) {
+        volume[--volume_len] = L'\0';
     }
-    int is_root = _stricmp(full, volume) == 0;
+    int is_root = _wcsicmp(full, volume) == 0;
     free(full);
     free(volume);
     return is_root;
@@ -418,7 +436,7 @@ int oliphaunt_mkdir_p(const char *path, mode_t mode) {
     }
 
     struct stat existing;
-    if (stat(copy, &existing) == 0) {
+    if (oliphaunt_stat(copy, &existing) == 0) {
         if (S_ISDIR(existing.st_mode)) {
             free(copy);
             return 0;
@@ -449,17 +467,22 @@ int oliphaunt_mkdir_p(const char *path, mode_t mode) {
 
 #ifdef _WIN32
 static int oliphaunt_remove_tree_windows(const char *path) {
-    DWORD attributes = GetFileAttributesA(path);
+    wchar_t *wide_path = oliphaunt_utf8_to_wide_dup(path);
+    if (wide_path == NULL) {
+        return -1;
+    }
+    DWORD attributes = GetFileAttributesW(wide_path);
+    DWORD attr_error = GetLastError();
+    free(wide_path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-        DWORD error = GetLastError();
-        errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+        errno = attr_error == ERROR_FILE_NOT_FOUND || attr_error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
         return errno == ENOENT ? 0 : -1;
     }
     if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? rmdir(path) : unlink(path);
     }
     struct stat st;
-    if (lstat(path, &st) != 0) {
+    if (oliphaunt_lstat(path, &st) != 0) {
         return errno == ENOENT ? 0 : -1;
     }
     if (S_ISDIR(st.st_mode)) {
@@ -468,21 +491,32 @@ static int oliphaunt_remove_tree_windows(const char *path) {
             errno = ENOMEM;
             return -1;
         }
-        WIN32_FIND_DATAA data;
-        HANDLE find = FindFirstFileA(pattern, &data);
+        wchar_t *wide_pattern = oliphaunt_utf8_to_wide_dup(pattern);
         free(pattern);
+        if (wide_pattern == NULL) {
+            return -1;
+        }
+        WIN32_FIND_DATAW data;
+        HANDLE find = FindFirstFileW(wide_pattern, &data);
+        DWORD find_error = GetLastError();
+        free(wide_pattern);
         if (find == INVALID_HANDLE_VALUE) {
-            DWORD error = GetLastError();
-            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+            if (find_error != ERROR_FILE_NOT_FOUND && find_error != ERROR_PATH_NOT_FOUND) {
                 errno = EACCES;
                 return -1;
             }
         } else {
             do {
-                if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) {
+                if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) {
                     continue;
                 }
-                char *child = oliphaunt_join_path(path, data.cFileName);
+                char *leaf = oliphaunt_wide_to_utf8_dup(data.cFileName);
+                if (leaf == NULL) {
+                    FindClose(find);
+                    return -1;
+                }
+                char *child = oliphaunt_join_path(path, leaf);
+                free(leaf);
                 if (child == NULL) {
                     FindClose(find);
                     errno = ENOMEM;
@@ -494,7 +528,7 @@ static int oliphaunt_remove_tree_windows(const char *path) {
                     FindClose(find);
                     return -1;
                 }
-            } while (FindNextFileA(find, &data));
+            } while (FindNextFileW(find, &data));
             DWORD error = GetLastError();
             FindClose(find);
             if (error != ERROR_NO_MORE_FILES) {
@@ -513,18 +547,23 @@ static int oliphaunt_directory_is_empty_windows(const char *path) {
         errno = ENOMEM;
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    wchar_t *wide_pattern = oliphaunt_utf8_to_wide_dup(pattern);
     free(pattern);
+    if (wide_pattern == NULL) {
+        return -1;
+    }
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(wide_pattern, &data);
+    free(wide_pattern);
     if (find == INVALID_HANDLE_VALUE) {
         return -1;
     }
     do {
-        if (strcmp(data.cFileName, ".") != 0 && strcmp(data.cFileName, "..") != 0) {
+        if (wcscmp(data.cFileName, L".") != 0 && wcscmp(data.cFileName, L"..") != 0) {
             FindClose(find);
             return 0;
         }
-    } while (FindNextFileA(find, &data));
+    } while (FindNextFileW(find, &data));
     FindClose(find);
     return 1;
 }
@@ -594,29 +633,37 @@ static int oliphaunt_validate_managed_root_topology(OliphauntHandle *handle, con
         set_error(handle, "out of memory enumerating native database root");
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    wchar_t *wide_pattern = oliphaunt_utf8_to_wide_dup(pattern);
     free(pattern);
+    if (wide_pattern == NULL) {
+        set_error(handle, "could not encode native database root path");
+        return -1;
+    }
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(wide_pattern, &data);
+    free(wide_pattern);
     if (find == INVALID_HANDLE_VALUE) {
         set_error(handle, "could not enumerate native database root");
         return -1;
     }
     do {
-        if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0 ||
-            strcmp(data.cFileName, ".oliphaunt.json") == 0 || strcmp(data.cFileName, "pgdata") == 0) {
+        if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0 ||
+            wcscmp(data.cFileName, L".oliphaunt.json") == 0 || wcscmp(data.cFileName, L"pgdata") == 0) {
             continue;
         }
+        char *leaf = oliphaunt_wide_to_utf8_dup(data.cFileName);
         char message[1024];
         snprintf(
             message,
             sizeof(message),
             "managed root %s contains unsupported top-level entry %s; expected only .oliphaunt.json and pgdata",
             root,
-            data.cFileName);
+            leaf != NULL ? leaf : "<unrepresentable>");
+        free(leaf);
         FindClose(find);
         set_error(handle, message);
         return -1;
-    } while (FindNextFileA(find, &data));
+    } while (FindNextFileW(find, &data));
     DWORD error = GetLastError();
     FindClose(find);
     if (error != ERROR_NO_MORE_FILES) {
@@ -727,7 +774,7 @@ int oliphaunt_acquire_stable_root_lock(OliphauntHandle *handle, const char *root
     }
     char *lock_dir = oliphaunt_path_parent_dup(root_key);
     struct stat lock_dir_stat;
-    if (lock_dir == NULL || stat(lock_dir, &lock_dir_stat) != 0 || !S_ISDIR(lock_dir_stat.st_mode)) {
+    if (lock_dir == NULL || oliphaunt_stat(lock_dir, &lock_dir_stat) != 0 || !S_ISDIR(lock_dir_stat.st_mode)) {
         char message[1024];
         snprintf(message, sizeof(message), "native root %s has no immediate parent directory for its stable lock", root_key);
         set_error(handle, message);
@@ -827,21 +874,29 @@ static int oliphaunt_read_small_file(
     bool *out_exists) {
     *out_exists = false;
 #ifdef _WIN32
-    HANDLE file_handle = CreateFileA(
-        path,
+    wchar_t *wide_path = oliphaunt_utf8_to_wide_dup(path);
+    if (wide_path == NULL) {
+        char message[1024];
+        snprintf(message, sizeof(message), "open managed-root metadata %s: invalid UTF-8 path", path);
+        set_error(handle, message);
+        return -1;
+    }
+    HANDLE file_handle = CreateFileW(
+        wide_path,
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         NULL);
+    DWORD open_error = GetLastError();
+    free(wide_path);
     if (file_handle == INVALID_HANDLE_VALUE) {
-        DWORD error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+        if (open_error == ERROR_FILE_NOT_FOUND || open_error == ERROR_PATH_NOT_FOUND) {
             return 0;
         }
         char message[1024];
-        snprintf(message, sizeof(message), "open managed-root metadata %s: Windows error %lu", path, (unsigned long)error);
+        snprintf(message, sizeof(message), "open managed-root metadata %s: Windows error %lu", path, (unsigned long)open_error);
         set_error(handle, message);
         return -1;
     }
@@ -1110,8 +1165,17 @@ static int oliphaunt_write_native_root_descriptor(
         return -1;
     }
 #ifdef _WIN32
-    if (!MoveFileExA(staging, descriptor_path, MOVEFILE_WRITE_THROUGH)) {
-        DWORD publish_error = GetLastError();
+    wchar_t *wide_staging = oliphaunt_utf8_to_wide_dup(staging);
+    wchar_t *wide_descriptor = oliphaunt_utf8_to_wide_dup(descriptor_path);
+    BOOL moved = FALSE;
+    DWORD publish_error = ERROR_INVALID_PARAMETER;
+    if (wide_staging != NULL && wide_descriptor != NULL) {
+        moved = MoveFileExW(wide_staging, wide_descriptor, MOVEFILE_WRITE_THROUGH);
+        publish_error = GetLastError();
+    }
+    free(wide_descriptor);
+    free(wide_staging);
+    if (!moved) {
         char message[1024];
         snprintf(message, sizeof(message), "publish native root descriptor %s: Windows error %lu", descriptor_path, (unsigned long)publish_error);
         unlink(staging);
@@ -1312,7 +1376,7 @@ static int oliphaunt_require_managed_root_path(
     struct stat st;
     int reparse = oliphaunt_path_is_reparse_point(path);
     bool expected_type = false;
-    if (reparse == 0 && lstat(path, &st) == 0) {
+    if (reparse == 0 && oliphaunt_lstat(path, &st) == 0) {
         expected_type = directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode);
     }
     if (reparse != 0 || !expected_type || (nonempty && st.st_size <= 0)) {
