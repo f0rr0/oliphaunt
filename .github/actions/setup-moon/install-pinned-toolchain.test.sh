@@ -97,10 +97,10 @@ EOF
 
 index=0
 for spec in \
-  javascript:moonrepo/javascript_toolchain \
-  node:moonrepo/node_toolchain \
-  bun:moonrepo/bun_toolchain \
-  rust:moonrepo/rust_toolchain; do
+  javascript:titon/javascript_toolchain \
+  node:titon/node_toolchain \
+  bun:titon/bun_toolchain \
+  rust:titon/rust_toolchain; do
   plugin_id="${spec%%:*}"
   repository="${spec#*:}"
   index=$((index + 1))

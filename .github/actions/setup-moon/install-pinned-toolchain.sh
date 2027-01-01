@@ -220,10 +220,10 @@ for plugin_id in javascript node bun rust; do
   blob_bytes="$(manifest_value "$plugin_manifest" "$section" bytes)" || fail "$plugin_manifest is missing $section.bytes"
   cache_file="$(manifest_value "$plugin_manifest" "$section" cache_file)" || fail "$plugin_manifest is missing $section.cache_file"
   case "$plugin_id" in
-    javascript) expected_repository="moonrepo/javascript_toolchain" ;;
-    node) expected_repository="moonrepo/node_toolchain" ;;
-    bun) expected_repository="moonrepo/bun_toolchain" ;;
-    rust) expected_repository="moonrepo/rust_toolchain" ;;
+    javascript) expected_repository="titon/javascript_toolchain" ;;
+    node) expected_repository="titon/node_toolchain" ;;
+    bun) expected_repository="titon/bun_toolchain" ;;
+    rust) expected_repository="titon/rust_toolchain" ;;
   esac
   [ "$repository" = "$expected_repository" ] || fail "$plugin_manifest $section.repository must be $expected_repository"
   validate_digest "$plugin_manifest $section.manifest_sha256" "$manifest_sha256"
