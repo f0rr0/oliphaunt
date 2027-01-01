@@ -38,6 +38,8 @@ rustc-args = [
 ]
 
 [features]
+# Standalone consumers need a backend. The SDK and engine crates select their own.
+default = ["wasmer/default"]
 enable-serde = [
     "serde",
     "wasmer-types/serde",

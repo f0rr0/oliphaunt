@@ -1065,9 +1065,11 @@ async function npmConsumer(
 
 async function cargoConsumer(test, carrier, lock, directory, config, environment) {
   mkdirSync(path.join(directory, 'src'), { recursive: true });
-  let manifest = `[package]\nname = "frozen-consumer"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]\n${JSON.stringify(carrier.name)} = ${JSON.stringify(`=${carrier.version}`)}\n`;
-  let fixture = `extern crate ${carrier.name.replaceAll('-', '_')};\nfn main() {}\n`;
+  let manifest = `[package]\nname = "frozen-consumer"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]\n`;
+  const versionPin = JSON.stringify(`=${carrier.version}`);
+  let fixture;
   if (['oliphaunt', 'oliphaunt-wasix'].includes(carrier.name)) {
+    manifest += `${JSON.stringify(carrier.name)} = ${versionPin}\n`;
     const archive = lockedCarrierFile(lock, 'cargo', carrier.name).file;
     const entries = readPortableArchiveEntries(archive);
     const source = Bun.TOML.parse(
@@ -1099,6 +1101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 `;
+  } else {
+    // Cargo packages can export a different [lib].name. Let Cargo bind the import.
+    manifest += `locked_entry = { package = ${JSON.stringify(carrier.name)}, version = ${versionPin} }\n`;
+    fixture = 'extern crate locked_entry;\nfn main() {}\n';
   }
   writeFileSync(path.join(directory, 'Cargo.toml'), manifest);
   writeFileSync(path.join(directory, 'src/main.rs'), fixture);
