@@ -51,7 +51,7 @@ function queryPackages(root, { missingCommonJS = false, invalidRust = false } = 
   mkdirSync(path.join(crate, 'src'), { recursive: true });
   writeFileSync(
     path.join(crate, 'Cargo.toml'),
-    `[package]\nname="oliphaunt-query"\nversion="${version}"\nedition="2024"\n`,
+    `[package]\nname="oliphaunt-query"\nversion="${version}"\nedition="2024"\n\n[lib]\nname="query_api"\n`,
   );
   writeFileSync(
     path.join(crate, 'src/lib.rs'),
@@ -98,7 +98,7 @@ async function withPackages(options, check) {
 }
 
 test(
-  'real resolvers consume the frozen mixed candidate and reject changed bytes',
+  'real resolvers consume a renamed Cargo library and npm package and reject changed bytes',
   () =>
     withPackages({}, async ({ root, lock, target, artifacts, producer }) => {
       const output = path.join(root, 'results.json');

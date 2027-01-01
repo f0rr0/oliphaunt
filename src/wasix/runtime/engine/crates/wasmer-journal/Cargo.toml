@@ -29,7 +29,7 @@ rustc-args = [
 [features]
 default = [
     "log-file",
-    "wasmer/sys-default",
+    "wasmer/default",
 ]
 log-file = ["shared-buffer"]
 
@@ -119,4 +119,5 @@ default-features = false
 package = "oliphaunt-wasmer-wasix-types"
 path = "../wasmer-wasix-types"
 version = "*"
+default-features = false
 features = ["enable-serde"]

@@ -65,7 +65,8 @@ cranelift = [
     "compiler",
     "wasmer-compiler-cranelift",
 ]
-default = ["sys-default"]
+# Cranelift does not support Windows. Standalone packages load precompiled code.
+default = ["sys", "headless"]
 demangle = ["dep:symbolic-demangle"]
 enable-serde = [
     "wasmer-vm/enable-serde",

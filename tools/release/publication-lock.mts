@@ -231,7 +231,9 @@ function dependencyRows(ecosystem, tables) {
     if (table === null || Array.isArray(table) || typeof table !== 'object') {
       continue;
     }
-    for (const [name, raw] of Object.entries(table)) {
+    for (const [key, raw] of Object.entries(table)) {
+      // Cargo's table key can be a local alias. The registry publishes the package.
+      const name = ecosystem === 'cargo' ? (raw?.package ?? key) : key;
       const requirement =
         typeof raw === 'string'
           ? raw

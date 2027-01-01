@@ -928,7 +928,7 @@ describe('publication artifact discovery and freezing', () => {
     );
   });
 
-  test('freezes repeated target-specific Cargo package rows as one internal carrier edge', () => {
+  test('orders a renamed Cargo package first across target and build dependencies', () => {
     const root = temporaryDirectory();
     const catalog = loadPublicationCatalog('publication-lock.test', {
       products: ['oliphaunt-rust'],
@@ -939,13 +939,13 @@ describe('publication artifact discovery and freezing', () => {
       manifestSuffix: [
         '',
         '[target.\'cfg(target_os = "linux")\'.dependencies]',
-        `oliphaunt-build = "=${version}"`,
+        `helper = { package = "oliphaunt-build", version = "=${version}" }`,
         '',
         '[target.\'cfg(target_os = "macos")\'.dependencies]',
-        `oliphaunt-build = "=${version}"`,
+        `helper = { package = "oliphaunt-build", version = "=${version}" }`,
         '',
-        '[target.\'cfg(target_os = "windows")\'.dependencies]',
-        `oliphaunt-build = "=${version}"`,
+        '[target.\'cfg(target_os = "windows")\'.build-dependencies]',
+        `helper = { package = "oliphaunt-build", version = "=${version}" }`,
         '',
       ].join('\n'),
     });
@@ -959,6 +959,8 @@ describe('publication artifact discovery and freezing', () => {
       facade.packageDependencies.filter(({ name }) => name === 'oliphaunt-build'),
     ).toHaveLength(3);
     expect(facade.dependencies).toEqual(['cargo:oliphaunt-build']);
+    const helper = candidate.carriers.find(({ id }) => id === 'cargo:oliphaunt-build');
+    expect(helper.publishOrder).toBeLessThan(facade.publishOrder);
     expect(() => freezePublicationCandidate(candidate)).not.toThrow();
 
     const duplicatedEdge = structuredClone(candidate);
