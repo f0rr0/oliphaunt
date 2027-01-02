@@ -352,13 +352,13 @@ if ! runtime_ready; then
   meson_setup "$runtime_build_dir" runtime
   logged meson-runtime-compile.log meson compile -C "$(native_path "$runtime_build_dir")"
   logged meson-runtime-install.log meson install -C "$(native_path "$runtime_build_dir")"
-  # Preserve the linker manifest and opt our child processes into UTF-8 argv.
+  # Meson builds these executables without a manifest. Opt them into UTF-8 argv.
   # The embedded DLL cannot change the host's code page.
   for program in initdb postgres; do
     resource="$(native_path "$install_dir/bin/$program.exe");#1"
     native mt.exe -nologo \
       -manifest "$(native_path "$repo_root/src/native/runtime/src/postgres-windows.manifest")" \
-      "-updateresource:$resource"
+      "-outputresource:$resource"
   done
   stage_icu_runtime "$install_dir/bin"
   windows_extension_install
