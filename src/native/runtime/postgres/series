@@ -26,3 +26,4 @@ src/third-party/postgres/patches/common/embedded-fsync-default.patch
 src/third-party/postgres/patches/common/embedded-wal-pressure-checkpoint.patch
 src/native/runtime/patches/postgresql-18.4/0023-liboliphaunt-service-deferred-checkpoints.patch
 src/native/runtime/patches/postgresql-18.4/0024-liboliphaunt-report-protocol-progress.patch
+src/native/runtime/patches/postgresql-18.4/0025-liboliphaunt-windows-utf8-paths.patch

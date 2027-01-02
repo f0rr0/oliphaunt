@@ -123,8 +123,8 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
         set_error(handle, "out of memory preparing backup directory scan");
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    OliphauntWinEntry data;
+    HANDLE find = oliphaunt_win_find_first(pattern, &data);
     free(pattern);
     if (find == INVALID_HANDLE_VALUE) {
         char message[1024];
@@ -165,7 +165,7 @@ static int sorted_dir_names(OliphauntHandle *handle, const char *path, char ***o
             return -1;
         }
         len++;
-    } while (FindNextFileA(find, &data));
+    } while (oliphaunt_win_find_next(find, &data));
     DWORD error = GetLastError();
     FindClose(find);
     if (error != ERROR_NO_MORE_FILES) {

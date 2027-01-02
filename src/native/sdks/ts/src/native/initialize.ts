@@ -1,17 +1,26 @@
-import { randomUUID } from 'node:crypto';
-import { chmod, cp, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { platform } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { DEFAULT_USERNAME } from '../config.js';
-import { INTERNAL_NATIVE_POSTGRES_ENVIRONMENT } from './common.js';
-import { syncDirectory, syncDirectoryTree } from './filesystem-durability.js';
 import {
   NATIVE_DESCRIPTOR_NAME,
   publishNativeDescriptor,
   validateCompletePgdata,
   validateManagedRoot,
 } from '../root-descriptor.js';
+import { INTERNAL_NATIVE_POSTGRES_ENVIRONMENT } from './common.js';
+import { syncDirectory, syncDirectoryTree } from './filesystem-durability.js';
 
 export async function initializeNativePgdata(
   options: {
@@ -29,7 +38,8 @@ export async function initializeNativePgdata(
     );
   }
 
-  const staging = join(dirname(options.root), `.${basename(options.root)}.pgdata-${randomUUID()}`);
+  // Reserve an empty sibling atomically. Keep room for initdb's own nested filenames on Windows.
+  const staging = await mkdtemp(join(dirname(options.root), '.pg-'));
   let pgdataPublished = false;
   try {
     await options.populatePgdata(staging);

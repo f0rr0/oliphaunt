@@ -24,6 +24,8 @@
 #include <io.h>
 #include <limits.h>
 #include <process.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <windows.h>
@@ -64,20 +66,44 @@ typedef int gid_t;
 #define PTHREAD_STACK_MIN (64 * 1024)
 #endif
 
+#include "liboliphaunt_win32_path.h"
+
+static inline int oliphaunt_win_open(const char *path, int flags, ...) {
+    OLIPHAUNT_WPATH(wide, path, -1);
+    int mode = 0;
+    if (flags & _O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, int);
+        va_end(args);
+    }
+    return _wopen(wide, flags, mode);
+}
+
+static inline int oliphaunt_stat(const char *path, struct _stat64 *info) {
+    OLIPHAUNT_WPATH(wide, path, -1);
+    return _wstat64(wide, info);
+}
+
+static inline FILE *oliphaunt_open_readonly(const char *path) {
+    OLIPHAUNT_WPATH(wide, path, NULL);
+    return _wfopen(wide, L"rb");
+}
+
 #define strdup _strdup
-#define open _open
+#define open oliphaunt_win_open
 #define read _read
 #define write _write
 #define close _close
 #define fsync _commit
-#define access _access
-#define unlink _unlink
-#define rmdir _rmdir
-#define getcwd _getcwd
+#define access oliphaunt_win_access
+#define unlink oliphaunt_win_unlink
+#define rmdir oliphaunt_win_rmdir
+#define getcwd oliphaunt_win_getcwd
 #define getpid _getpid
-#define mkdir(path, mode) _mkdir(path)
+#define mkdir(path, mode) oliphaunt_win_mkdir(path)
 #define stat _stat64
-#define lstat _stat64
+#define lstat oliphaunt_stat
 #ifndef X_OK
 #define X_OK 0
 #endif
@@ -300,27 +326,20 @@ static inline int oliphaunt_unsetenv(const char *name) {
     return _putenv_s(name, "");
 }
 
+#ifndef OLIPHAUNT_PLATFORM_EXTERNAL_POSIX_SHIMS
 static inline char *oliphaunt_realpath(const char *path, char *resolved) {
-    DWORD required = GetFullPathNameA(path, 0, NULL, NULL);
-    if (required == 0) {
+    char *full = oliphaunt_win_fullpath(path);
+    if (full == NULL || resolved == NULL) return full;
+    if (strlen(full) >= PATH_MAX) {
+        free(full);
+        errno = ENAMETOOLONG;
         return NULL;
     }
-    char *buffer = resolved != NULL ? resolved : (char *)malloc(required);
-    if (buffer == NULL) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    DWORD written = GetFullPathNameA(path, required, buffer, NULL);
-    if (written == 0 || written >= required) {
-        if (resolved == NULL) {
-            free(buffer);
-        }
-        return NULL;
-    }
-    return buffer;
+    strcpy(resolved, full);
+    free(full);
+    return resolved;
 }
 
-#ifndef OLIPHAUNT_PLATFORM_EXTERNAL_POSIX_SHIMS
 #define setenv oliphaunt_setenv
 #define unsetenv oliphaunt_unsetenv
 #define realpath oliphaunt_realpath
@@ -362,6 +381,9 @@ static inline int flock(int fd, int operation) {
 }
 
 #else
+
+#define oliphaunt_stat stat
+#define oliphaunt_open_readonly(path) fopen(path, "rb")
 
 #include <pthread.h>
 #include <signal.h>

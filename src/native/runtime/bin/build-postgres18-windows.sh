@@ -306,6 +306,7 @@ desired_hash="$(
     printf '%s\n' "postgres=$pg_version/$pg_sha256" "target=$target_id" "extensions=$build_extensions/$native_extension_sql_names" "msvc=${VCToolsVersion:-}" "windows_sdk=${WindowsSDKVersion:-}"
     sha256 "$(command -v cl.exe)"
     sha256 "$(command -v link.exe)"
+    sha256 "$(command -v mt.exe)"
     for input in src/third-party/postgres/{source.toml,source.mts,fetch-source.sh} src/native/runtime/postgres/series src/native/runtime/sources/icu-windows.toml src/extensions/generated/pgxs-build.tsv src/extensions/catalog/native-components.toml src/extensions/tools/native-component-contract.mts src/native/runtime/tools/liboliphaunt-extension-guard.sh "$vc_runtime_tool" tools/packaging/windows-vc-runtime-policy.json src/native/runtime/tools/native-runtime-payload-policy.json "$catalog"; do sha256 "$input"; done
     while IFS= read -r patch; do
       case "$patch" in '' | '#'*) continue ;; esac
@@ -345,11 +346,20 @@ if [ ! -d "$build_dir" ]; then
     git -C "$build_dir" apply --whitespace=error-all "$repo_root/$patch"
   done <src/native/runtime/postgres/series
 fi
+cp src/native/runtime/src/liboliphaunt_win32_path.h "$build_dir/src/include/port/"
 windows_extension_prepare
 if ! runtime_ready; then
   meson_setup "$runtime_build_dir" runtime
   logged meson-runtime-compile.log meson compile -C "$(native_path "$runtime_build_dir")"
   logged meson-runtime-install.log meson install -C "$(native_path "$runtime_build_dir")"
+  # Preserve the linker manifest and opt our child processes into UTF-8 argv.
+  # The embedded DLL cannot change the host's code page.
+  for program in initdb postgres; do
+    resource="$(native_path "$install_dir/bin/$program.exe");#1"
+    native mt.exe -nologo \
+      -manifest "$(native_path "$repo_root/src/native/runtime/src/postgres-windows.manifest")" \
+      "-updateresource:$resource"
+  done
   stage_icu_runtime "$install_dir/bin"
   windows_extension_install
   windows_extension_prune

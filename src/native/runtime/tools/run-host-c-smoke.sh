@@ -209,6 +209,21 @@ require_file "$archive_fixture"
 for _attempt in 1 2; do
   "$bin_dir/liboliphaunt_smoke$exe_suffix" "$(native_path "$smoke_root/pgdata")" "$(native_path "$install_dir")" "$(native_path "$archive_fixture")"
 done
+# Test real UTF-8 input in a host that has no activeCodePage manifest. Include
+# characters both inside and outside the default Western Windows code page.
+if [ "$platform" = windows ]; then
+  compile smoke liboliphaunt_cluster_seed_smoke
+  path_test="$(mktemp -d "$bin_dir/paths.XXXXXX")"
+  unicode_root="$path_test/Café 日本/database"
+  mkdir -p "$unicode_root"
+  OLIPHAUNT_INTERNAL_SKIP_SYSTEM_COLLATION_DISCOVERY=1 OLIPHAUNT_INTERNAL_SKIP_ICU_DISCOVERY=1 \
+    "$initdb" -D "$(native_path "$unicode_root/pgdata")" -U postgres --auth=trust --no-sync --locale-provider=libc --locale=C --encoding=UTF8
+  bun src/native/runtime/tools/native-smoke-data.mts managed-root "$unicode_root"
+  for sql in "CREATE TABLE probe AS SELECT 'persisted' AS v; CHECKPOINT; SELECT v FROM probe" "SELECT v FROM probe"; do
+    "$bin_dir/liboliphaunt_cluster_seed_smoke.exe" "$(native_path "$unicode_root/pgdata")" "$(native_path "$install_dir")" "$sql" persisted
+  done
+  rm -rf "$path_test"
+fi
 # Process-global signal and cwd probes require Linux and run in separate
 # processes because terminal Direct close consumes that process's backend.
 if [ "$platform" = linux ]; then
@@ -236,7 +251,7 @@ smoke_failure_root=''
 standard_seed="$(absolute "${OLIPHAUNT_STANDARD_CLUSTER_SEED:?standard cluster seed is required}")"
 icu_seed="$(absolute "${OLIPHAUNT_ICU_CLUSTER_SEED:?ICU cluster seed is required}")"
 icu_data="$(absolute "${OLIPHAUNT_ICU_DATA_DIR:?ICU data is required}")"
-compile smoke liboliphaunt_cluster_seed_smoke
+[ "$platform" = windows ] || compile smoke liboliphaunt_cluster_seed_smoke
 cluster_root="$(mktemp -d)"
 if [ ! -e "$install_dir/share/icu" ]; then
   mkdir -p "$install_dir/share"
