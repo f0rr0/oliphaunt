@@ -51,6 +51,7 @@ env OLIPHAUNT_WORK_ROOT="$work_root" LIBOLIPHAUNT_PATH="$stage/$library" OLIPHAU
   bash src/native/runtime/tools/run-host-c-smoke.sh
 # One-time PR reproduction with the Windows runtime from this build.
 if [ "$target" = windows-x64-msvc ]; then
+  bun install --frozen-lockfile --filter @oliphaunt/ts-query --filter @oliphaunt/ts
   (cd src/query/ts && bun run build)
   (cd src/native/sdks/ts && bun run build)
   bash src/native/node-addon/tools/build-native.sh
