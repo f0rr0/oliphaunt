@@ -56,10 +56,10 @@ if [ "$target" = windows-x64-msvc ]; then
   (cd src/native/sdks/ts && bun run build)
   bash src/native/node-addon/tools/build-native.sh
   export OLIPHAUNT_NODE_ADDON="$(cygpath -aw target/oliphaunt-node-direct/native/oliphaunt_node.node)"
-  export PATH="$stage/bin:$stage/runtime/bin:$PATH"
   cat > "$test_root/probe.mjs" <<'JS'
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -67,10 +67,18 @@ const { Oliphaunt } = await import(pathToFileURL(resolve('src/native/sdks/ts/lib
 const [script, stage, root, phase] = process.argv.slice(1);
 if (!phase) {
   const app = join(root, 'Andréa', 'app');
-  cpSync(stage, app, { recursive: true });
+  const sample = join(root, 'source');
+  mkdirSync(sample, {recursive: true});
+  writeFileSync(join(sample, 'probe'), 'probe');
+  try {
+    cpSync(sample, join(root, 'copy-Andréa'), {recursive: true});
+    console.log('Node cpSync probe', readdirSync(root), existsSync(join(root, 'copy-Andréa', 'probe')));
+  } catch (error) { console.log('Node cpSync probe', error.code); }
+  await cp(stage, app, { recursive: true });
+  assert.ok(existsSync(join(app, 'runtime', 'bin', 'initdb.exe')), 'missing relocated initdb');
   const long = join(root, 'x'.repeat(170 - root.length - 1));
   assert.equal(long.length, 170);
-  for (const [runtime, parent] of [[stage, join(root, 'Café')], [stage, join(root, 'Liège')], [stage, join(root, '日本')], [app, join(root, 'ascii')], [app, long]]) {
+  for (const [runtime, parent] of [[stage, join(root, 'Café')], [stage, join(root, 'Liège')], [stage, join(root, '日本')], [stage, long], [app, join(root, 'ascii')], [app, join(root, '日本-app')]]) {
     mkdirSync(parent, { recursive: true });
     const database = join(parent, 'database');
     for (const step of ['create','reopen']) execFileSync(process.execPath, [script, runtime, database, step], { stdio: 'inherit' });
