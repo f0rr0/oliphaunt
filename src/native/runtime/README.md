@@ -90,6 +90,13 @@ if its path is renamed; startup still changes the process-wide working
 directory temporarily. Use broker/server isolation when other host threads
 must be insulated from that or from the documented PGDATA environment change.
 
+On Windows, pass database, runtime and module paths to the C ABI as UTF-8.
+The DLL and embedded PostgreSQL use wide filesystem calls, so the host can
+keep its own ANSI code page. The packaged `initdb.exe` and `postgres.exe`
+request UTF-8 arguments on Windows 10 version 1903 and later. Keep the
+database root short enough for nested PostgreSQL files. Long paths also
+depend on the host executable, Windows policy and PostgreSQL's path limits.
+
 The C smoke tests exercise configured identities, process signals/timers, COPY
 backpressure, and working-directory failure boundaries against the built library.
 

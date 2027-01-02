@@ -194,15 +194,18 @@ else
   mkdir -p "$scratch"
   smoke_root="$(mktemp -d "$scratch/smoke.XXXXXX")"
 fi
+initialize_smoke_root() {
+  OLIPHAUNT_INTERNAL_SKIP_SYSTEM_COLLATION_DISCOVERY=1 OLIPHAUNT_INTERNAL_SKIP_ICU_DISCOVERY=1 \
+    "$initdb" -D "$(native_path "$1/pgdata")" -U postgres --auth=trust --no-sync --locale-provider=libc --locale=C --encoding=UTF8
+  bun src/native/runtime/tools/native-smoke-data.mts managed-root "$1"
+}
 smoke_failure_root="$smoke_root"
 if [ ! -e "$smoke_root/.oliphaunt.json" ]; then
   if [ ! -d "$smoke_root" ] || [ -n "$(ls -A "$smoke_root")" ]; then
     echo "native smoke root is nonempty or missing: $smoke_root" >&2
     exit 1
   fi
-  OLIPHAUNT_INTERNAL_SKIP_SYSTEM_COLLATION_DISCOVERY=1 OLIPHAUNT_INTERNAL_SKIP_ICU_DISCOVERY=1 \
-    "$initdb" -D "$(native_path "$smoke_root/pgdata")" -U postgres --auth=trust --no-sync --locale-provider=libc --locale=C --encoding=UTF8
-  bun src/native/runtime/tools/native-smoke-data.mts managed-root "$smoke_root"
+  initialize_smoke_root "$smoke_root"
 fi
 archive_fixture="$root/src/native/runtime/smoke/fixtures/physical-archive-native-v1.properties"
 require_file "$archive_fixture"
@@ -216,9 +219,7 @@ if [ "$platform" = windows ]; then
   path_test="$(mktemp -d "$bin_dir/paths.XXXXXX")"
   unicode_root="$path_test/Café 日本/database"
   mkdir -p "$unicode_root"
-  OLIPHAUNT_INTERNAL_SKIP_SYSTEM_COLLATION_DISCOVERY=1 OLIPHAUNT_INTERNAL_SKIP_ICU_DISCOVERY=1 \
-    "$initdb" -D "$(native_path "$unicode_root/pgdata")" -U postgres --auth=trust --no-sync --locale-provider=libc --locale=C --encoding=UTF8
-  bun src/native/runtime/tools/native-smoke-data.mts managed-root "$unicode_root"
+  initialize_smoke_root "$unicode_root"
   for sql in "CREATE TABLE probe AS SELECT 'persisted' AS v; CHECKPOINT; SELECT v FROM probe" "SELECT v FROM probe"; do
     "$bin_dir/liboliphaunt_cluster_seed_smoke.exe" "$(native_path "$unicode_root/pgdata")" "$(native_path "$install_dir")" "$sql" persisted
   done
