@@ -49,3 +49,45 @@ esac
 env OLIPHAUNT_WORK_ROOT="$work_root" LIBOLIPHAUNT_PATH="$stage/$library" OLIPHAUNT_INSTALL_DIR="$stage/runtime" \
   OLIPHAUNT_SMOKE_BIN_DIR="$test_root/bin" OLIPHAUNT_SMOKE_ROOT="$test_root/databases" \
   bash src/native/runtime/tools/run-host-c-smoke.sh
+# One-time PR reproduction with the Windows runtime from this build.
+if [ "$target" = windows-x64-msvc ]; then
+  (cd src/query/ts && bun run build)
+  (cd src/native/sdks/ts && bun run build)
+  bash src/native/node-addon/tools/build-native.sh
+  export OLIPHAUNT_NODE_ADDON="$(cygpath -aw target/oliphaunt-node-direct/native/oliphaunt_node.node)"
+  export PATH="$stage/bin:$stage/runtime/bin:$PATH"
+  cat > "$test_root/probe.mjs" <<'JS'
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+const { Oliphaunt } = await import(pathToFileURL(resolve('src/native/sdks/ts/lib/index.js')));
+const [script, stage, root, phase] = process.argv.slice(1);
+if (!phase) {
+  const app = join(root, 'Andréa', 'app');
+  cpSync(stage, app, { recursive: true });
+  const long = join(root, 'x'.repeat(170 - root.length - 1));
+  assert.equal(long.length, 170);
+  for (const [runtime, parent] of [[stage, join(root, 'Café')], [stage, join(root, 'Liège')], [stage, join(root, '日本')], [app, join(root, 'ascii')], [app, long]]) {
+    mkdirSync(parent, { recursive: true });
+    const database = join(parent, 'database');
+    for (const step of ['create','reopen']) execFileSync(process.execPath, [script, runtime, database, step], { stdio: 'inherit' });
+    assert.ok(existsSync(join(database, 'pgdata', 'PG_VERSION')));
+    assert.ok(!readdirSync(parent).some(name => name.startsWith('.pg-')));
+    console.log('Node verified open, checkpoint, reopen', database, runtime);
+  }
+} else {
+  const database = await Oliphaunt.open({ topology: 'direct', libraryPath: join(stage, 'bin', 'oliphaunt.dll'), runtimeDirectory: join(stage, 'runtime'), storage: { kind: 'directory', path: root } });
+  try {
+    if (phase === 'create') {
+      await database.exec('CREATE TABLE probe (v int); INSERT INTO probe VALUES (42); CHECKPOINT');
+    }
+    assert.deepEqual((await database.query('SELECT v FROM probe')).rows, [{v: 42}]);
+  } finally {
+    await database.close();
+  }
+}
+JS
+  node "$test_root/probe.mjs" "$(cygpath -aw "$stage")" "$(cygpath -aw "$test_root/repro")"
+fi
