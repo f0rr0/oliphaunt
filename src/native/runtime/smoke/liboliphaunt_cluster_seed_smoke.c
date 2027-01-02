@@ -27,7 +27,31 @@ static int contains(const OliphauntResponse *response, const char *expected) {
     return 0;
 }
 
+#ifdef _WIN32
+#include "../src/liboliphaunt_win32_path.h"
+
+static int probe(int argc, char **argv);
+
+/* Pass UTF-8 to the ABI without changing the host's ANSI code page. */
+int wmain(int argc, wchar_t **args) {
+    char *argv[6] = {0};
+    int result = 2;
+    if (argc != 5 && argc != 6) return result;
+    printf("Windows host ANSI code page %u\n", GetACP());
+    for (int i = 0; i < argc; ++i) {
+        argv[i] = oliphaunt_win_utf8_dup(args[i]);
+        if (!argv[i]) goto done;
+    }
+    result = probe(argc, argv);
+done:
+    for (int i = 0; i < argc; ++i) free(argv[i]);
+    return result;
+}
+
+static int probe(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
     if (argc != 5 && argc != 6) {
         fprintf(stderr, "usage: %s <pgdata> <runtime-dir> <sql> <expected> [startup-guc]\n", argv[0]);
         return 2;

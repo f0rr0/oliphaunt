@@ -1,0 +1,387 @@
+diff --git a/src/backend/port/win32_shmem.c b/src/backend/port/win32_shmem.c
+index 4dee856..8916727 100644
+--- a/src/backend/port/win32_shmem.c
++++ b/src/backend/port/win32_shmem.c
+@@ -61,26 +61,33 @@ static void pgwin32_SharedMemoryDelete(int status, Datum shmId);
+  *		and this is still better than before, but we might want to do something about
+  *		that sometime in the future.
+  */
+-static char *
++static wchar_t *
+ GetSharedMemName(void)
+ {
+-	char	   *retptr;
++	wchar_t    *retptr;
+ 	DWORD		bufsize;
+ 	DWORD		r;
+-	char	   *cp;
++	wchar_t    *cp;
++	wchar_t		path[MAXPGPATH];
+ 
+-	bufsize = GetFullPathName(DataDir, 0, NULL, NULL);
++#ifdef OLIPHAUNT_EMBEDDED
++	if (!oliphaunt_win_widen(DataDir, path, MAXPGPATH))
++#else
++	if (!MultiByteToWideChar(CP_ACP, 0, DataDir, -1, path, MAXPGPATH))
++#endif
++		elog(FATAL, "could not convert data directory to UTF-16");
++	bufsize = GetFullPathNameW(path, 0, NULL, NULL);
+ 	if (bufsize == 0)
+ 		elog(FATAL, "could not get size for full pathname of datadir %s: error code %lu",
+ 			 DataDir, GetLastError());
+ 
+-	retptr = malloc(bufsize + 18);	/* 18 for Global\PostgreSQL: */
++	retptr = malloc((bufsize + 18) * sizeof(wchar_t));	/* 18 for Global\PostgreSQL: */
+ 	if (retptr == NULL)
+ 		elog(FATAL, "could not allocate memory for shared memory name");
+ 
+-	strcpy(retptr, "Global\\PostgreSQL:");
+-	r = GetFullPathName(DataDir, bufsize, retptr + 18, NULL);
+-	if (r == 0 || r > bufsize)
++	wcscpy(retptr, L"Global\\PostgreSQL:");
++	r = GetFullPathNameW(path, bufsize, retptr + 18, NULL);
++	if (r == 0 || r >= bufsize)
+ 		elog(FATAL, "could not generate full pathname for datadir %s: error code %lu",
+ 			 DataDir, GetLastError());
+ 
+@@ -112,12 +119,12 @@ GetSharedMemName(void)
+ bool
+ PGSharedMemoryIsInUse(unsigned long id1, unsigned long id2)
+ {
+-	char	   *szShareMem;
++	wchar_t    *szShareMem;
+ 	HANDLE		hmap;
+ 
+ 	szShareMem = GetSharedMemName();
+ 
+-	hmap = OpenFileMapping(FILE_MAP_READ, FALSE, szShareMem);
++	hmap = OpenFileMappingW(FILE_MAP_READ, FALSE, szShareMem);
+ 
+ 	free(szShareMem);
+ 
+@@ -211,7 +218,7 @@ PGSharedMemoryCreate(Size size,
+ 	PGShmemHeader *hdr;
+ 	HANDLE		hmap,
+ 				hmap2;
+-	char	   *szShareMem;
++	wchar_t    *szShareMem;
+ 	int			i;
+ 	DWORD		size_high;
+ 	DWORD		size_low;
+@@ -283,7 +290,7 @@ retry:
+ 		 */
+ 		SetLastError(0);
+ 
+-		hmap = CreateFileMapping(INVALID_HANDLE_VALUE,	/* Use the pagefile */
++		hmap = CreateFileMappingW(INVALID_HANDLE_VALUE,	/* Use the pagefile */
+ 								 NULL,	/* Default security attrs */
+ 								 flProtect,
+ 								 size_high, /* Size Upper 32 Bits	*/
+@@ -311,8 +318,8 @@ retry:
+ 			else
+ 				ereport(FATAL,
+ 						(errmsg("could not create shared memory segment: error code %lu", GetLastError()),
+-						 errdetail("Failed system call was CreateFileMapping(size=%zu, name=%s).",
+-								   size, szShareMem)));
++						 errdetail("Failed system call was CreateFileMapping(size=%zu, datadir=%s).",
++								   size, DataDir)));
+ 		}
+ 
+ 		/*
+diff --git a/src/common/exec.c b/src/common/exec.c
+index 8b690a1..2497788 100644
+--- a/src/common/exec.c
++++ b/src/common/exec.c
+@@ -295,7 +295,11 @@ pg_realpath(const char *fname)
+ 	 * occurs and doesn't set it.
+ 	 */
+ 	errno = 0;
++#if defined(WIN32) && defined(OLIPHAUNT_EMBEDDED)
++	path = oliphaunt_win_fullpath(fname);
++#else
+ 	path = _fullpath(NULL, fname, 0);
++#endif
+ #endif
+ 
+ 	return path;
+diff --git a/src/include/port/win32_msvc/dirent.h b/src/include/port/win32_msvc/dirent.h
+index 62799db..7df461a 100644
+--- a/src/include/port/win32_msvc/dirent.h
++++ b/src/include/port/win32_msvc/dirent.h
+@@ -12,7 +12,11 @@ struct dirent
+ 	unsigned short d_reclen;
+ 	unsigned char d_type;
+ 	unsigned short d_namlen;
++#ifdef OLIPHAUNT_EMBEDDED
++	char		d_name[MAX_PATH * 3]; /* UTF-8 bytes */
++#else
+ 	char		d_name[MAX_PATH];
++#endif
+ };
+ 
+ typedef struct DIR DIR;
+diff --git a/src/include/port/win32_port.h b/src/include/port/win32_port.h
+index 3f6892d..00bfb04 100644
+--- a/src/include/port/win32_port.h
++++ b/src/include/port/win32_port.h
+@@ -588,4 +588,22 @@ extern ssize_t pg_pread(int fd, void *buf, size_t nbyte, off_t offset);
+ /* in port/win32pwrite.c */
+ extern ssize_t pg_pwrite(int fd, const void *buf, size_t nbyte, off_t offset);
+ 
++#if defined(OLIPHAUNT_EMBEDDED) && defined(_MSC_VER)
++/* The caller owns the ANSI code page. Only adapt the embedded port, and
++ * retain PostgreSQL's normal open/rename retry and file sharing semantics. */
++#include "port/liboliphaunt_win32_path.h"
++#undef mkdir
++#define mkdir(path, mode) oliphaunt_win_mkdir(path)
++#define rmdir oliphaunt_win_rmdir
++#define chdir oliphaunt_win_chdir
++#define getcwd oliphaunt_win_getcwd
++#define access oliphaunt_win_access
++#undef GetFileAttributes
++#define GetFileAttributes oliphaunt_win_attributes
++#undef CreateFile
++#define CreateFile oliphaunt_win_create_file
++#undef MoveFileEx
++#define MoveFileEx oliphaunt_win_move
++#endif
++
+ #endif							/* PG_WIN32_PORT_H */
+diff --git a/src/port/dirent.c b/src/port/dirent.c
+index a10484e..ded7f20 100644
+--- a/src/port/dirent.c
++++ b/src/port/dirent.c
+@@ -21,6 +21,13 @@
+ 
+ #include <dirent.h>
+ 
++#ifdef OLIPHAUNT_EMBEDDED
++#undef FindFirstFile
++#define FindFirstFile oliphaunt_win_find_first
++#undef FindNextFile
++#define FindNextFile oliphaunt_win_find_next
++#endif
++
+ 
+ struct DIR
+ {
+@@ -77,7 +84,11 @@ opendir(const char *dirname)
+ struct dirent *
+ readdir(DIR *d)
+ {
++#ifdef OLIPHAUNT_EMBEDDED
++	OliphauntWinEntry fd;
++#else
+ 	WIN32_FIND_DATA fd;
++#endif
+ 
+ 	if (d->handle == INVALID_HANDLE_VALUE)
+ 	{
+@@ -104,7 +115,7 @@ readdir(DIR *d)
+ 			return NULL;
+ 		}
+ 	}
+-	strcpy(d->ret.d_name, fd.cFileName);	/* Both strings are MAX_PATH long */
++	strcpy(d->ret.d_name, fd.cFileName);
+ 	d->ret.d_namlen = strlen(d->ret.d_name);
+ 
+ 	/*
+diff --git a/src/port/dirmod.c b/src/port/dirmod.c
+index c1187d2..c21287f 100644
+--- a/src/port/dirmod.c
++++ b/src/port/dirmod.c
+@@ -25,6 +25,9 @@
+ #if defined(WIN32) || defined(__CYGWIN__)
+ #undef rename
+ #undef unlink
++#ifdef OLIPHAUNT_EMBEDDED
++#define unlink oliphaunt_win_unlink
++#endif
+ #endif
+ 
+ #include <unistd.h>
+@@ -180,6 +183,7 @@ pgunlink(const char *path)
+ 
+ /* We undefined these above; now redefine for possible use below */
+ #define rename(from, to)		pgrename(from, to)
++#undef unlink
+ #define unlink(path)			pgunlink(path)
+ #endif							/* defined(WIN32) || defined(__CYGWIN__) */
+ 
+@@ -221,23 +225,21 @@ pgsymlink(const char *oldpath, const char *newpath)
+ 	HANDLE		dirhandle;
+ 	DWORD		len;
+ 	char		buffer[MAX_PATH * sizeof(WCHAR) + offsetof(REPARSE_JUNCTION_DATA_BUFFER, PathBuffer)];
+-	char		nativeTarget[MAX_PATH];
++	char		nativeTarget[MAXPGPATH];
+ 	char	   *p = nativeTarget;
+ 	REPARSE_JUNCTION_DATA_BUFFER *reparseBuf = (REPARSE_JUNCTION_DATA_BUFFER *) buffer;
+ 
+-	CreateDirectory(newpath, 0);
+-	dirhandle = CreateFile(newpath, GENERIC_READ | GENERIC_WRITE,
+-						   0, 0, OPEN_EXISTING,
+-						   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, 0);
++#ifdef OLIPHAUNT_EMBEDDED
++	OLIPHAUNT_WPATH(widepath, newpath, -1);
++#endif
+ 
+-	if (dirhandle == INVALID_HANDLE_VALUE)
++	/* Leave room for the NT prefix and the terminator. */
++	if (strlen(oldpath) > sizeof(nativeTarget) - 5)
+ 	{
+-		_dosmaperr(GetLastError());
++		errno = ENAMETOOLONG;
+ 		return -1;
+ 	}
+-
+-	/* make sure we have an unparsed native win32 path */
+-	if (memcmp("\\??\\", oldpath, 4) != 0)
++	if (strncmp("\\??\\", oldpath, 4) != 0)
+ 		snprintf(nativeTarget, sizeof(nativeTarget), "\\??\\%s", oldpath);
+ 	else
+ 		strlcpy(nativeTarget, oldpath, sizeof(nativeTarget));
+@@ -245,7 +247,34 @@ pgsymlink(const char *oldpath, const char *newpath)
+ 	while ((p = strchr(p, '/')) != NULL)
+ 		*p++ = '\\';
+ 
++#ifdef OLIPHAUNT_EMBEDDED
++	if (!oliphaunt_win_widen(nativeTarget, reparseBuf->PathBuffer, MAX_PATH))
++		return -1;
++	len = wcslen(reparseBuf->PathBuffer) * sizeof(WCHAR);
++#else
++	if (strlen(nativeTarget) >= MAX_PATH)
++	{
++		errno = ENAMETOOLONG;
++		return -1;
++	}
+ 	len = strlen(nativeTarget) * sizeof(WCHAR);
++#endif
++
++#ifdef OLIPHAUNT_EMBEDDED
++	CreateDirectoryW(widepath, NULL);
++#else
++	CreateDirectory(newpath, 0);
++#endif
++	dirhandle = CreateFile(newpath, GENERIC_READ | GENERIC_WRITE,
++						   0, 0, OPEN_EXISTING,
++						   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, 0);
++
++	if (dirhandle == INVALID_HANDLE_VALUE)
++	{
++		_dosmaperr(GetLastError());
++		return -1;
++	}
++
+ 	reparseBuf->ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
+ 	reparseBuf->ReparseDataLength = len + 12;
+ 	reparseBuf->Reserved = 0;
+@@ -253,8 +282,10 @@ pgsymlink(const char *oldpath, const char *newpath)
+ 	reparseBuf->SubstituteNameLength = len;
+ 	reparseBuf->PrintNameOffset = len + sizeof(WCHAR);
+ 	reparseBuf->PrintNameLength = 0;
++#ifndef OLIPHAUNT_EMBEDDED
+ 	MultiByteToWideChar(CP_ACP, 0, nativeTarget, -1,
+ 						reparseBuf->PathBuffer, MAX_PATH);
++#endif
+ 
+ 	/*
+ 	 * FSCTL_SET_REPARSE_POINT is coded differently depending on SDK version;
+@@ -290,7 +321,11 @@ pgsymlink(const char *oldpath, const char *newpath)
+ 		LocalFree(msg);
+ 
+ 		CloseHandle(dirhandle);
++#ifdef OLIPHAUNT_EMBEDDED
++		RemoveDirectoryW(widepath);
++#else
+ 		RemoveDirectory(newpath);
++#endif
+ 
+ 		errno = save_errno;
+ 
+@@ -381,11 +416,15 @@ pgreadlink(const char *path, char *buf, size_t size)
+ 		return -1;
+ 	}
+ 
++#ifdef OLIPHAUNT_EMBEDDED
++	r = oliphaunt_win_utf8(reparseBuf->PathBuffer, buf, size);
++#else
+ 	r = WideCharToMultiByte(CP_ACP, 0,
+ 							reparseBuf->PathBuffer, -1,
+ 							buf,
+ 							size,
+ 							NULL, NULL);
++#endif
+ 
+ 	if (r <= 0)
+ 	{
+diff --git a/src/port/path.c b/src/port/path.c
+index 7f13940..4db1cc1 100644
+--- a/src/port/path.c
++++ b/src/port/path.c
+@@ -264,7 +264,20 @@ cleanup_path(char *path)
+ 	 * original path.  This is particularly useful for --sysconfdir, which
+ 	 * might not exist.
+ 	 */
++#ifdef OLIPHAUNT_EMBEDDED
++	wchar_t		full[MAXPGPATH];
++	wchar_t		shortpath[MAXPGPATH];
++
++	if (oliphaunt_win_widen(path, full, MAXPGPATH))
++	{
++		DWORD		len = GetShortPathNameW(full, shortpath, MAXPGPATH);
++
++		if (len && len < MAXPGPATH && oliphaunt_win_utf8(shortpath, NULL, 0) <= MAXPGPATH)
++			oliphaunt_win_utf8(shortpath, path, MAXPGPATH);
++	}
++#else
+ 	GetShortPathName(path, path, MAXPGPATH - 1);
++#endif
+ 
+ 	/* Replace '\' with '/' */
+ 	/* All server-safe encodings are alike here, so just use PG_SQL_ASCII */
+diff --git a/src/port/win32dlopen.c b/src/port/win32dlopen.c
+index cc34846..49b2e61 100644
+--- a/src/port/win32dlopen.c
++++ b/src/port/win32dlopen.c
+@@ -77,10 +77,17 @@ dlopen(const char *file, int mode)
+ {
+ 	HMODULE		h;
+ 	int			prevmode;
++#ifdef OLIPHAUNT_EMBEDDED
++	wchar_t		wide[MAXPGPATH];
++#endif
+ 
+ 	/* Disable popup error messages when loading DLLs */
+ 	prevmode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
++#ifdef OLIPHAUNT_EMBEDDED
++	h = oliphaunt_win_widen(file, wide, MAXPGPATH) ? LoadLibraryW(wide) : NULL;
++#else
+ 	h = LoadLibrary(file);
++#endif
+ 	SetErrorMode(prevmode);
+ 
+ 	if (!h)
+diff --git a/src/port/win32link.c b/src/port/win32link.c
+index ee4d6c9..3a51aa3 100644
+--- a/src/port/win32link.c
++++ b/src/port/win32link.c
+@@ -17,11 +17,14 @@
+ int
+ link(const char *src, const char *dst)
+ {
+-	/*
+-	 * CreateHardLinkA returns zero for failure
+-	 * https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createhardlinka
+-	 */
+-	if (CreateHardLinkA(dst, src, NULL) == 0)
++#ifdef OLIPHAUNT_EMBEDDED
++	OLIPHAUNT_WPATH(from, src, -1);
++	OLIPHAUNT_WPATH(to, dst, -1);
++
++	if (!CreateHardLinkW(to, from, NULL))
++#else
++	if (!CreateHardLinkA(dst, src, NULL))
++#endif
+ 	{
+ 		_dosmaperr(GetLastError());
+ 		return -1;

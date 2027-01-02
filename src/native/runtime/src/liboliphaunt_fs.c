@@ -43,17 +43,17 @@ static bool oliphaunt_is_path_separator(char value) {
 
 int oliphaunt_path_exists(const char *path) {
     struct stat st;
-    return path != NULL && stat(path, &st) == 0;
+    return path != NULL && oliphaunt_stat(path, &st) == 0;
 }
 
 int oliphaunt_path_is_directory(const char *path) {
     struct stat st;
-    return path != NULL && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return path != NULL && oliphaunt_stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 int oliphaunt_path_is_reparse_point(const char *path) {
 #ifdef _WIN32
-    DWORD attributes = GetFileAttributesA(path);
+    DWORD attributes = oliphaunt_win_attributes(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         DWORD error = GetLastError();
         errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
@@ -110,36 +110,16 @@ char *oliphaunt_runtime_icu_data_dir(const char *runtime_dir) {
 static char *oliphaunt_loaded_library_path_dup(void) {
 #ifdef _WIN32
     HMODULE module = NULL;
-    if (!GetModuleHandleExA(
+    if (!GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            (LPCSTR)&oliphaunt_loaded_library_path_dup,
+            (LPCWSTR)&oliphaunt_loaded_library_path_dup,
             &module)) {
         return NULL;
     }
-
-    DWORD capacity = MAX_PATH;
-    for (;;) {
-        char *buffer = (char *)malloc((size_t)capacity + 1);
-        if (buffer == NULL) {
-            return NULL;
-        }
-        DWORD written = GetModuleFileNameA(module, buffer, capacity);
-        if (written == 0) {
-            free(buffer);
-            return NULL;
-        }
-        if (written < capacity) {
-            buffer[written] = '\0';
-            char *resolved = realpath(buffer, NULL);
-            free(buffer);
-            return resolved;
-        }
-        free(buffer);
-        if (capacity > 32768) {
-            return NULL;
-        }
-        capacity *= 2;
-    }
+    wchar_t path[OLIPHAUNT_WIN_PATH_UNITS];
+    DWORD count = GetModuleFileNameW(module, path, OLIPHAUNT_WIN_PATH_UNITS);
+    if (!count || count >= OLIPHAUNT_WIN_PATH_UNITS) return NULL;
+    return oliphaunt_win_utf8_dup(path);
 #else
     Dl_info info;
     if (dladdr((void *)&oliphaunt_loaded_library_path_dup, &info) == 0 ||
@@ -335,35 +315,18 @@ int oliphaunt_path_is_filesystem_root(const char *path) {
         return -1;
     }
 #ifdef _WIN32
-    DWORD full_capacity = GetFullPathNameA(path, 0, NULL, NULL);
-    if (full_capacity == 0) {
+    OLIPHAUNT_WPATH(input, path, -1);
+    wchar_t full[OLIPHAUNT_WIN_PATH_UNITS], volume[OLIPHAUNT_WIN_PATH_UNITS];
+    DWORD count = GetFullPathNameW(input, OLIPHAUNT_WIN_PATH_UNITS, full, NULL);
+    if (!count || count >= OLIPHAUNT_WIN_PATH_UNITS ||
+        !GetVolumePathNameW(full, volume, OLIPHAUNT_WIN_PATH_UNITS)) {
         return -1;
     }
-    char *full = (char *)malloc((size_t)full_capacity + 1);
-    char *volume = (char *)malloc((size_t)full_capacity + 1);
-    if (full == NULL || volume == NULL) {
-        free(full);
-        free(volume);
-        return -1;
-    }
-    if (GetFullPathNameA(path, full_capacity + 1, full, NULL) == 0 ||
-        !GetVolumePathNameA(full, volume, full_capacity + 1)) {
-        free(full);
-        free(volume);
-        return -1;
-    }
-    size_t full_len = strlen(full);
-    size_t volume_len = strlen(volume);
-    while (full_len > 0 && oliphaunt_is_path_separator(full[full_len - 1])) {
-        full[--full_len] = '\0';
-    }
-    while (volume_len > 0 && oliphaunt_is_path_separator(volume[volume_len - 1])) {
-        volume[--volume_len] = '\0';
-    }
-    int is_root = _stricmp(full, volume) == 0;
-    free(full);
-    free(volume);
-    return is_root;
+    size_t volume_len = wcslen(volume);
+    while (count && (full[count - 1] == L'/' || full[count - 1] == L'\\')) full[--count] = 0;
+    while (volume_len && (volume[volume_len - 1] == L'/' || volume[volume_len - 1] == L'\\'))
+        volume[--volume_len] = 0;
+    return CompareStringOrdinal(full, -1, volume, -1, TRUE) == CSTR_EQUAL;
 #else
     char *canonical = oliphaunt_canonicalish_path_dup(path);
     if (canonical == NULL) {
@@ -418,7 +381,7 @@ int oliphaunt_mkdir_p(const char *path, mode_t mode) {
     }
 
     struct stat existing;
-    if (stat(copy, &existing) == 0) {
+    if (oliphaunt_stat(copy, &existing) == 0) {
         if (S_ISDIR(existing.st_mode)) {
             free(copy);
             return 0;
@@ -449,7 +412,7 @@ int oliphaunt_mkdir_p(const char *path, mode_t mode) {
 
 #ifdef _WIN32
 static int oliphaunt_remove_tree_windows(const char *path) {
-    DWORD attributes = GetFileAttributesA(path);
+    DWORD attributes = oliphaunt_win_attributes(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         DWORD error = GetLastError();
         errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
@@ -468,8 +431,8 @@ static int oliphaunt_remove_tree_windows(const char *path) {
             errno = ENOMEM;
             return -1;
         }
-        WIN32_FIND_DATAA data;
-        HANDLE find = FindFirstFileA(pattern, &data);
+        OliphauntWinEntry data;
+        HANDLE find = oliphaunt_win_find_first(pattern, &data);
         free(pattern);
         if (find == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
@@ -494,7 +457,7 @@ static int oliphaunt_remove_tree_windows(const char *path) {
                     FindClose(find);
                     return -1;
                 }
-            } while (FindNextFileA(find, &data));
+            } while (oliphaunt_win_find_next(find, &data));
             DWORD error = GetLastError();
             FindClose(find);
             if (error != ERROR_NO_MORE_FILES) {
@@ -513,8 +476,8 @@ static int oliphaunt_directory_is_empty_windows(const char *path) {
         errno = ENOMEM;
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    OliphauntWinEntry data;
+    HANDLE find = oliphaunt_win_find_first(pattern, &data);
     free(pattern);
     if (find == INVALID_HANDLE_VALUE) {
         return -1;
@@ -524,8 +487,13 @@ static int oliphaunt_directory_is_empty_windows(const char *path) {
             FindClose(find);
             return 0;
         }
-    } while (FindNextFileA(find, &data));
+    } while (oliphaunt_win_find_next(find, &data));
+    DWORD error = GetLastError();
     FindClose(find);
+    if (error != ERROR_NO_MORE_FILES) {
+        errno = EIO;
+        return -1;
+    }
     return 1;
 }
 #endif
@@ -594,8 +562,8 @@ static int oliphaunt_validate_managed_root_topology(OliphauntHandle *handle, con
         set_error(handle, "out of memory enumerating native database root");
         return -1;
     }
-    WIN32_FIND_DATAA data;
-    HANDLE find = FindFirstFileA(pattern, &data);
+    OliphauntWinEntry data;
+    HANDLE find = oliphaunt_win_find_first(pattern, &data);
     free(pattern);
     if (find == INVALID_HANDLE_VALUE) {
         set_error(handle, "could not enumerate native database root");
@@ -616,7 +584,7 @@ static int oliphaunt_validate_managed_root_topology(OliphauntHandle *handle, con
         FindClose(find);
         set_error(handle, message);
         return -1;
-    } while (FindNextFileA(find, &data));
+    } while (oliphaunt_win_find_next(find, &data));
     DWORD error = GetLastError();
     FindClose(find);
     if (error != ERROR_NO_MORE_FILES) {
@@ -727,7 +695,7 @@ int oliphaunt_acquire_stable_root_lock(OliphauntHandle *handle, const char *root
     }
     char *lock_dir = oliphaunt_path_parent_dup(root_key);
     struct stat lock_dir_stat;
-    if (lock_dir == NULL || stat(lock_dir, &lock_dir_stat) != 0 || !S_ISDIR(lock_dir_stat.st_mode)) {
+    if (lock_dir == NULL || oliphaunt_stat(lock_dir, &lock_dir_stat) != 0 || !S_ISDIR(lock_dir_stat.st_mode)) {
         char message[1024];
         snprintf(message, sizeof(message), "native root %s has no immediate parent directory for its stable lock", root_key);
         set_error(handle, message);
@@ -827,7 +795,7 @@ static int oliphaunt_read_small_file(
     bool *out_exists) {
     *out_exists = false;
 #ifdef _WIN32
-    HANDLE file_handle = CreateFileA(
+    HANDLE file_handle = oliphaunt_win_create_file(
         path,
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -1110,7 +1078,7 @@ static int oliphaunt_write_native_root_descriptor(
         return -1;
     }
 #ifdef _WIN32
-    if (!MoveFileExA(staging, descriptor_path, MOVEFILE_WRITE_THROUGH)) {
+    if (!oliphaunt_win_move(staging, descriptor_path, MOVEFILE_WRITE_THROUGH)) {
         DWORD publish_error = GetLastError();
         char message[1024];
         snprintf(message, sizeof(message), "publish native root descriptor %s: Windows error %lu", descriptor_path, (unsigned long)publish_error);

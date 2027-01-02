@@ -608,7 +608,7 @@ static int validate_restored_backup_manifest(OliphauntHandle *handle, const char
         free(path);
         return -1;
     }
-    FILE *file = fopen(path, "rb");
+    FILE *file = oliphaunt_open_readonly(path);
     if (file == NULL) {
         char message[1024];
         snprintf(message, sizeof(message), "open physical archive manifest %s: %s", path, strerror(errno));
@@ -813,7 +813,7 @@ static int publish_restore_without_replacement(OliphauntHandle *handle, const ch
         return -1;
     }
 #ifdef _WIN32
-    if (!MoveFileExA(staging_root, target_root, MOVEFILE_WRITE_THROUGH)) {
+    if (!oliphaunt_win_move(staging_root, target_root, MOVEFILE_WRITE_THROUGH)) {
         set_error(handle, "publish restored root failed");
         return -1;
     }
